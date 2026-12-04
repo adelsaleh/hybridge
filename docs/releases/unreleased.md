@@ -129,6 +129,22 @@ feature does nothing unless an option or an environment variable asks for it.
 20. **ADR: further AMGX attempts after a rejected solve.**
     `amgx_retry_attempts` on the ADR options, with raw-CUDA assembly only,
     lists the attempts to make when a solve is rejected.
+21. **Replaying a saved failed system.**
+    `hybridge.linalg.failure_snapshot.load_system_snapshot(path, device=...)`
+    reads the matrix, right-hand side and saved iterates of an archive written
+    after a failed solve into a `SavedReducedSystem` (other arrays, such as the
+    mesh and string metadata of transport archives, stay in the file); it can be
+    passed back to `solve_reduced_system_amgx_device`. Its
+    `relative_residual(x)` computes ||b - A x||_2 / ||b||_2 on the host with SciPy,
+    independently of the solver that produced x. With
+    `record_attempt_details=True`, `solve_reduced_system_amgx_device` adds to
+    every attempt record its complete AMGX residual history and a host copy of
+    its iterate; it is off by default because step records store the attempts.
+22. **Host PARDISO as the last device retry.**
+    A retry `{"backend": "pypardiso"}`, placed last like `cusolver-qr`, copies
+    the original unscaled system to the host as CSR, solves it with oneMKL
+    PARDISO (general LU, `MKL_NUM_THREADS` threads) and accepts the solution only
+    if ||A x - b|| measured again on the device meets the physical tolerance.
 
 ## Kernel tuning
 
