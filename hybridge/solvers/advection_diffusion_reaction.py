@@ -307,7 +307,6 @@ def solve_advection_diffusion_reaction_hdg(
     :class:`AdvectionDiffusionReactionHDGSolver` (raw-CUDA static data and
     persistent AMGX solvers); one-shot calls leave it ``None``.
     """
-    require_affine(space.mesh, "solve_advection_diffusion_reaction_hdg")
     opts = (options or AdvectionDiffusionReactionHDGOptions()).with_overrides(**option_overrides)
     backend = str(opts.assembly_backend).lower().replace("_", "-")
     if backend not in {"numpy", "numba", "raw-cuda"}:
@@ -340,6 +339,10 @@ def solve_advection_diffusion_reaction_hdg(
         post_mode,
         flux_postprocess_space,
     )
+    if "raw-cuda" in (backend, reconstruction_backend) or postprocessing_backend == "cupy":
+        require_affine(space.mesh, "the device path of the advection-diffusion-reaction solver")
+    if post_mode != "none":
+        require_affine(space.mesh, f"hdg_postprocess={post_mode!r}")
     if (backend == "raw-cuda" and not opts.materialize_host_solution
             and postprocessing_backend == "numba" and post_mode != "none"):
         raise ValueError("materialize_host_solution=False requires CuPy ADR postprocessing; "
@@ -702,7 +705,6 @@ class AdvectionDiffusionReactionHDGSolver:
             **option_overrides,
     ):
         """Initialize the reusable solver and optional complete problem bundle."""
-        require_affine(space.mesh, "AdvectionDiffusionReactionHDGSolver")
         self.space = space
         self.options = (options or AdvectionDiffusionReactionHDGOptions()).with_overrides(
             **option_overrides

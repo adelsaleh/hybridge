@@ -31,17 +31,39 @@ def compute_domain_length(
 
 
 def mesh_domain_measures(space_or_mesh) -> tuple[float, float]:
-    """Return physical area and exterior-boundary length for an affine triangle mesh."""
+    """Return physical area and exterior-boundary length for a triangle mesh.
+
+    Curved boundary edges contribute their arc length and the area between
+    chord and curve, by a Gauss rule that is exact to rounding for arcs.
+    """
     mesh = space_or_mesh.mesh if isinstance(space_or_mesh, DGSpace) else space_or_mesh
     domain_measure = 2.0 * float(np.sum(np.asarray(mesh.aff_jacs, dtype=REAL_DTYPE)))
     boundary_measure = 2.0 * float(
         np.sum(np.asarray(mesh.edge_jacs, dtype=REAL_DTYPE)[mesh.bnd_edges_inds])
     )
+    if mesh.is_curved:
+        area, length = _curved_boundary_corrections(mesh)
+        domain_measure += area
+        boundary_measure += length
     if not np.isfinite(domain_measure) or domain_measure <= 0.0:
         raise ValueError("mesh domain measure must be finite and positive")
     if not np.isfinite(boundary_measure) or boundary_measure <= 0.0:
         raise ValueError("mesh boundary measure must be finite and positive")
     return domain_measure, boundary_measure
+
+
+def _curved_boundary_corrections(mesh) -> tuple[float, float]:
+    """Return the area and length added by the curves to the straight boundary edges."""
+    geometry = mesh.geometry
+    t, weights = np.polynomial.legendre.leggauss(24)
+    slots = geometry.edge_slot[mesh.bnd_edges_inds]
+    edges, slots = mesh.bnd_edges_inds[slots >= 0], slots[slots >= 0]
+    points, tangents = (values[slots] for values in geometry.evaluate_edges(t))
+    points = points - mesh.node_coords[mesh.edges[edges, 0]][:, None]
+    # Boundary edges run counterclockwise around the domain, with the element on their left.
+    area = 0.5 * np.sum((points[..., 0]*tangents[..., 1] - points[..., 1]*tangents[..., 0]) @ weights)
+    length = np.sum(np.linalg.norm(tangents, axis=-1) @ weights) - 2.0 * np.sum(mesh.edge_jacs[edges])
+    return float(area), float(length)
 
 
 def automatic_domain_length(space_or_mesh) -> float:

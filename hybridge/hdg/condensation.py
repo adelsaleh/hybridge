@@ -20,6 +20,7 @@ import numpy as np
 
 from hybridge.hdg import matrices as hdg_mats
 import hybridge.core.mass as core_mass
+from hybridge.core.mesh import require_affine
 from hybridge.core.quadrature_coefficients import QuadratureScalar
 from hybridge.core.space import DGField, DGSpace, DGTraceSpace, VectorDGField
 
@@ -45,6 +46,7 @@ def as_vector_field(beta, space: DGSpace) -> VectorDGField:
     if isinstance(beta, VectorDGField):
         if beta.dim != 2:
             raise ValueError("advection field must have two components")
+        beta.require_cartesian("an advection field")
         beta.components[0].space.assert_same_mesh(space)
         beta.components[1].space.assert_same_mesh(space)
         return beta
@@ -73,14 +75,14 @@ def as_vector_field(beta, space: DGSpace) -> VectorDGField:
 def reaction_mass(reaction, space: DGSpace) -> np.ndarray:
     """Assemble reaction mass matrices, with an exact constant fast path."""
     if np.isscalar(reaction):
-        return float(reaction) * space.mesh.aff_jacs[:, None, None] * space.quad_data.MKrf[None, :, :]
+        return core_mass.constant_mass(space, float(reaction))
     if isinstance(reaction, DGField):
         reaction.space.assert_same_mesh(space)
         constant_value = reaction.constant_value
         if constant_value is not None:
             if constant_value == 0.0:
                 return np.zeros((space.mesh.num_tri, space.el_dof, space.el_dof), dtype=REAL_DTYPE)
-            return constant_value * space.mesh.aff_jacs[:, None, None] * space.quad_data.MKrf[None, :, :]
+            return core_mass.constant_mass(space, constant_value)
         return core_mass.mass_from_field(space, reaction)
     if callable(reaction):
         return space.weighted_mass(reaction)
@@ -102,10 +104,10 @@ def source_moments(source, space: DGSpace) -> np.ndarray:
     if isinstance(source, DGField):
         source.space.assert_same_mesh(space)
         constant_value = source.constant_value
-        if constant_value is not None:
+        if constant_value is not None and not space.mesh.is_curved:
             rhs = space._constant_reference_moments(constant_value)
             return np.ascontiguousarray(space.mesh.aff_jacs[:, None] * rhs[None, :], dtype=REAL_DTYPE)
-        if source.space is space:
+        if source.space is space and not space.mesh.is_curved:
             rhs = source.coeffs @ space.quad_data.MKrf
             rhs *= space.mesh.aff_jacs[:, None]
             return np.ascontiguousarray(rhs, dtype=REAL_DTYPE)
@@ -142,7 +144,7 @@ def source_moments_from_values(values, space: DGSpace) -> np.ndarray:
             f"({space.mesh.num_tri}, {space.quad_data.Krf_w.shape[0]}); got {values.shape}"
         )
 
-    rhs = values @ space.quad_data.weighted_phi
+    rhs = space.parent_values(values) @ space.quad_data.weighted_phi
     rhs *= space.mesh.aff_jacs[:, None]
     return np.ascontiguousarray(rhs, dtype=REAL_DTYPE)
 
@@ -592,6 +594,7 @@ def h1_flux_jump_norm(field: DGField, flux_coeffs: np.ndarray, trace: np.ndarray
     """
     space = field.space
     mesh = space.mesh
+    require_affine(mesh, "h1_flux_jump_norm")
     q = space.quad_data
     flux_coeffs = np.asarray(flux_coeffs, dtype=REAL_DTYPE)
     expected = (2, mesh.num_tri, q.el_dof)

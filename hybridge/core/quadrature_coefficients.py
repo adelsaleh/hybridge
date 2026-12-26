@@ -390,6 +390,7 @@ class QuadratureVectorField:
 
         if getattr(beta, "dim", None) != 2:
             raise ValueError("a quadrature advection field needs a two-component vector field")
+        beta.require_cartesian("QuadratureVectorField.from_vector_field")
         xp = _target_module(device)
         for component in beta.components:
             component.space.assert_same_mesh(space)

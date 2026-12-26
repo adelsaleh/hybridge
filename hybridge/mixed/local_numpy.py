@@ -19,6 +19,7 @@ from hybridge.hdg.reference import _reference_derivative_matrices
 from hybridge.runtime.logging import _timed_call, _verbosity_level
 from hybridge.hdg import condensation as hdg_assembly
 from hybridge.mixed.coefficients import normalize_diffusion_stabilization
+from hybridge.core.mesh import require_affine
 from hybridge.core.projection import scalar_moments_from_values
 
 
@@ -72,7 +73,8 @@ def diffusion_inverse_mass_blocks(diffusion, space: DGSpace) -> tuple[np.ndarray
     r"""Assemble local mass blocks for :math:`\kappa^{-1}`.
 
     Returns ``(G00, G01, G10, G11)`` where
-    ``Gab[K] = int_K (kappa^{-1})_{ab} phi_i phi_j dx``.
+    ``Gab[K] = int_K (kappa^{-1})_{ab} phi_i phi_j dx``. Curved elements use the
+    tensor of their parent triangle.
     """
     import hybridge.core.mass as core_mass
 
@@ -81,6 +83,11 @@ def diffusion_inverse_mass_blocks(diffusion, space: DGSpace) -> tuple[np.ndarray
             inverse_diffusion_values,
         )
     inverse = inverse_diffusion_values(sample_diffusion_tensor(diffusion, space))
+    if space.mesh.is_curved:
+        from hybridge.hdg.metric import pull_back_inverse_diffusion, volume_metric
+
+        metric = volume_metric(space)
+        inverse[metric.elements] = pull_back_inverse_diffusion(inverse[metric.elements], metric)
     inv00, inv01, inv10, inv11 = (inverse[..., component] for component in range(4))
 
     shape = (space.mesh.num_tri, space.el_dof, space.el_dof)
@@ -88,10 +95,10 @@ def diffusion_inverse_mass_blocks(diffusion, space: DGSpace) -> tuple[np.ndarray
     g01 = np.empty(shape, dtype=REAL_DTYPE)
     g10 = np.empty(shape, dtype=REAL_DTYPE)
     g11 = np.empty(shape, dtype=REAL_DTYPE)
-    core_mass.set_weighted_mass_from_values(g00, inv00, space)
-    core_mass.set_weighted_mass_from_values(g01, inv01, space)
-    core_mass.set_weighted_mass_from_values(g10, inv10, space)
-    core_mass.set_weighted_mass_from_values(g11, inv11, space)
+    core_mass.set_parent_mass_from_values(g00, inv00, space)
+    core_mass.set_parent_mass_from_values(g01, inv01, space)
+    core_mass.set_parent_mass_from_values(g10, inv10, space)
+    core_mass.set_parent_mass_from_values(g11, inv11, space)
     return g00, g01, g10, g11
 
 
@@ -215,6 +222,7 @@ def hdg_residual(
     """
     space = field.space
     mesh = space.mesh
+    require_affine(mesh, "hdg_residual")
     q = space.quad_data
     trace_ref = space.trace_space("legacy-lagrange") if trace_space is None else trace_space
     tau = normalize_diffusion_stabilization(stabilization, space)
@@ -289,7 +297,7 @@ def mixed_local_inverse(u_block, d0, d1, m_n0, m_n1, jacs_inv, space: DGSpace, *
     inverse uses the closed-form scalar Schur complement; otherwise the dense
     block matrix is inverted.
     """
-    if not _diffusion_is_identity(diffusion):
+    if space.mesh.is_curved or not _diffusion_is_identity(diffusion):
         g00, g01, g10, g11 = diffusion_inverse_mass_blocks(diffusion, space)
         return _local_solver_tensor_blocks_numpy(d0, d1, u_block, m_n0, m_n1, g00, g01, g10, g11, space)
     e = _local_solver_scalar_inverse(d0, d1, u_block, m_n0, m_n1, jacs_inv, space)
@@ -598,4 +606,5 @@ def split_diffusion_unknowns(local_unknowns: np.ndarray, space: DGSpace) -> tupl
         return field, flux
     field = space.field(blocks[:, 0], name="u_h")
     flux = (space * space).field((blocks[:, 1], blocks[:, 2]), name="q_h")
+    flux.piola = space.mesh.is_curved
     return field, flux

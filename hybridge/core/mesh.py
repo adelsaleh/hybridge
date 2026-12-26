@@ -612,6 +612,22 @@ class DGMesh:
         scaled[..., self.geometry.elements, :] *= self.geometry.jacobian_ratio(reference_points)
         return scaled
 
+    def piola_values(self, components: np.ndarray, reference_points: np.ndarray) -> np.ndarray:
+        r"""Return the physical values of a vector field given on the parent triangles.
+
+        ``components`` has shape ``(2, num_elements, num_points)``. Curved
+        elements return ``G v / det G`` (contravariant Piola map) with the
+        Jacobian ``G`` of the map from the parent triangle, affine elements
+        their input values.
+        """
+        if self.geometry is None:
+            return components
+        elements = self.geometry.elements
+        gradient, determinant = self.geometry.parent_jacobians(reference_points)
+        physical = np.array(components, dtype=REAL_DTYPE, copy=True)
+        physical[:, elements] = np.einsum("kqij,jkq->ikq", gradient, components[:, elements]) / determinant
+        return physical
+
     def edge_points(self, t: np.ndarray, edge_ids: np.ndarray | None = None) -> np.ndarray:
         """Return points ``(num_edges, num_points, 2)`` on mesh edges.
 

@@ -21,6 +21,7 @@ from hybridge.hdg.coefficients import (
     _component_quadrature_values,
     _project_quadrature_values,
 )
+from hybridge.hdg.metric import pull_back_inverse_diffusion, volume_metric
 
 
 
@@ -173,6 +174,14 @@ def normal_diffusivity_on_faces(diffusion, space, *, trace_space=None, device=Fa
         from hybridge.runtime.optional import require_cupy
         xp, normals = require_cupy(), as_cupy_space(space).mesh.normals
     constant = constant_diffusion_components(diffusion)
+    if space.mesh.is_curved and not device:
+        trace_ref = space.trace_space("legacy-lagrange") if trace_space is None else trace_space
+        normals = space.mesh.face_normals(trace_ref.quads)
+        if constant is not None and constant[0] == constant[3] and constant[1] == -constant[2]:
+            return np.full(normals.shape[:2], float(constant[0]))
+        if constant is not None:
+            nx, ny = normals[..., 0], normals[..., 1]
+            return np.max(constant[0]*nx*nx + (constant[1]+constant[2])*nx*ny + constant[3]*ny*ny, axis=-1)
     if constant is not None:
         nx, ny = normals[..., 0], normals[..., 1]
         return xp.ascontiguousarray(
@@ -181,7 +190,8 @@ def normal_diffusivity_on_faces(diffusion, space, *, trace_space=None, device=Fa
 
     def normal_maximum(values, normals):
         """Largest normal component ``n.K.n`` over each face's quadrature points."""
-        nx, ny = normals[..., 0, None], normals[..., 1, None]
+        nx, ny = (normals[..., 0], normals[..., 1]) if normals.ndim == 4 else (
+            normals[..., 0, None], normals[..., 1, None])
         normal = values[..., 0]*nx*nx + (values[..., 1]+values[..., 2])*nx*ny + values[..., 3]*ny*ny
         return xp.max(normal, axis=-1)
     if not _on_host_chunks(values):
@@ -214,6 +224,9 @@ class PreparedDiffusion:
 def prepare_diffusion(diffusion, space, *, device=False):
     """Select constant, isotropic, diagonal, symmetric or general local solves.
 
+    Curved elements get the variable tensor of their parent triangle
+    (:mod:`hybridge.hdg.metric`); affine elements keep their own kind.
+
     ``device=True`` samples, classifies and inverts variable tensors on the
     device (CuPy tables); constant tensors keep their small host tables.
     """
@@ -221,13 +234,31 @@ def prepare_diffusion(diffusion, space, *, device=False):
     if compact is not None:
         diagonal = compact[1] == 0. and compact[2] == 0.
         kind = 0 if diagonal and compact[0] == compact[3] else (1 if diagonal else 2)
-        return PreparedDiffusion(np.full(space.mesh.num_tri, kind, dtype=np.int64),
-                                 compact[None, :], np.empty((0, 0, 4), dtype=np.float64))
+        kinds = np.full(space.mesh.num_tri, kind, dtype=np.int64)
+        if space.mesh.is_curved:
+            # np.zeros leaves the rows of affine elements unallocated.
+            inverse = np.zeros((space.mesh.num_tri, space.quad_data.Krf_w.size, 4))
+            inverse[space.mesh.geometry.elements] = inverse_diffusion_values(compact)
+            return PreparedDiffusion(*_parent_kinds_and_inverse(kinds, compact[None, :], inverse, space))
+        return PreparedDiffusion(kinds, compact[None, :], np.empty((0, 0, 4), dtype=np.float64))
     from hybridge.runtime.optional import array_module
     values = sample_diffusion_tensor(diffusion, space, device=device)
     xp = array_module(values)
-    return PreparedDiffusion(diffusion_kinds(values), xp.ascontiguousarray(values[:, 0]),
-                             inverse_diffusion_values(values))
+    prepared = diffusion_kinds(values), xp.ascontiguousarray(values[:, 0]), inverse_diffusion_values(values)
+    if space.mesh.is_curved:
+        prepared = _parent_kinds_and_inverse(*prepared, space)
+    return PreparedDiffusion(*prepared)
+
+
+def _parent_kinds_and_inverse(kinds, constants, inverse, space):
+    """Replace the kinds and inverse tensors of the curved elements by those on the parent triangle."""
+    metric = volume_metric(space)
+    pulled_back = pull_back_inverse_diffusion(inverse[metric.elements], metric)
+    symmetric = np.all(pulled_back[..., 1] == pulled_back[..., 2], axis=1)
+    inverse[metric.elements] = pulled_back
+    kinds[metric.elements] = np.where(symmetric, DIFFUSION_KINDS.index('variable-symmetric'),
+                                      DIFFUSION_KINDS.index('variable-full'))
+    return kinds, constants, inverse
 
 
 def diffusion_kinds(values):

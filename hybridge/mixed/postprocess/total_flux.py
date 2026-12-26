@@ -155,7 +155,10 @@ def _project_total_flux(
         prepared: ADRPreparedData,
         space: DGSpace,
 ) -> VectorDGField:
-    """Project q_h plus beta_h u_h into the degree-p vector DG space."""
+    """Project q_h plus beta_h u_h into the degree-p vector DG space.
+
+    Curved elements project on the parent triangle, where both terms are given.
+    """
     xp = np
     if hasattr(local_unknowns, "__cuda_array_interface__"):
         from hybridge.runtime.optional import require_cupy
@@ -168,7 +171,9 @@ def _project_total_flux(
             np.ascontiguousarray(blocks, dtype=np.float64), np.ascontiguousarray(space.quad_data.bas_of_quads),
             np.ascontiguousarray(prepared.beta_values), np.ascontiguousarray(space.quad_data.weighted_phi),
             np.ascontiguousarray(space.quad_data.MKrf_inv))
-        return (space * space).field((coeffs[0], coeffs[1]), name="q_h_plus_beta_u_h")
+        total = (space * space).field((coeffs[0], coeffs[1]), name="q_h_plus_beta_u_h")
+        total.piola = space.mesh.is_curved
+        return total
     basis = xp.asarray(space.quad_data.bas_of_quads)
     beta_values = xp.asarray(prepared.beta_values)
     weighted_phi = xp.asarray(space.quad_data.weighted_phi)

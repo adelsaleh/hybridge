@@ -1719,12 +1719,18 @@ class VectorDGField:
     lower-degree component is elevated into the higher-degree component's
     space. Scalar multiplication and division also operate componentwise and
     preserve each component's coefficient residency.
+
+    ``piola=True`` marks the flux of a mixed solver on a mesh with curved
+    elements: its components are given on the straight parent triangles, and
+    :meth:`values`, :meth:`values_at_ref` and the norms return physical values
+    through the contravariant Piola map (:meth:`DGMesh.piola_values`).
     """
 
     __array_priority__ = 1000.0
 
     components: tuple[DGField, ...]
     name: str = "u"
+    piola: bool = False
 
     def __init__(
             self,
@@ -1734,9 +1740,11 @@ class VectorDGField:
             name: str = "u",
             copy: bool = False,
             parameters=None,
+            piola: bool = False,
     ) -> None:
         """Initialize this object."""
         self.name = str(name)
+        self.piola = bool(piola)
         self.components = self._coerce_components(data, space, copy=copy, parameters=parameters)
         self.__post_init__()
 
@@ -1871,7 +1879,14 @@ class VectorDGField:
             )
             for index, component in enumerate(self.components)
         )
-        return VectorDGField(components, name=copy_name)
+        return VectorDGField(components, name=copy_name, piola=self.piola)
+
+    def require_cartesian(self, what: str) -> None:
+        """Raise ``NotImplementedError`` if the components are not physical values."""
+        if self.piola:
+            raise NotImplementedError(
+                f"{what} needs a vector field with Cartesian components; "
+                f"{self.name!r} is a flux on curved elements given on the parent triangles")
 
     def _binary_field_op(self, other, *, subtract: bool):
         """Apply addition or subtraction componentwise to compatible vectors."""
@@ -1879,6 +1894,8 @@ class VectorDGField:
             return NotImplemented
         if self.dim != other.dim:
             raise ValueError("vector field operations require the same dimension")
+        if self.piola != other.piola:
+            raise ValueError("cannot combine a flux on curved elements with a Cartesian vector field")
         for left, right in zip(self.components, other.components):
             left.space.assert_basis_compatible(right.space)
         symbol = "-" if subtract else "+"
@@ -1886,7 +1903,7 @@ class VectorDGField:
             left - right if subtract else left + right
             for left, right in zip(self.components, other.components)
         )
-        return VectorDGField(components, name=f"({self.name}{symbol}{other.name})")
+        return VectorDGField(components, name=f"({self.name}{symbol}{other.name})", piola=self.piola)
 
     def _scaled_by(self, other, *, reverse: bool = False):
         """Scale every component by the same scalar value."""
@@ -1895,7 +1912,7 @@ class VectorDGField:
             for component in self.components
         )
         label = f"{other}*{self.name}" if reverse else f"{self.name}*{other}"
-        return VectorDGField(components, name=f"({label})")
+        return VectorDGField(components, name=f"({label})", piola=self.piola)
 
     def __add__(self, other):
         """Add compatible vector DG fields componentwise."""
@@ -1920,7 +1937,7 @@ class VectorDGField:
     def __truediv__(self, other):
         """Divide every component by the same scalar."""
         components = tuple(component / other for component in self.components)
-        return VectorDGField(components, name=f"({self.name}/{other})")
+        return VectorDGField(components, name=f"({self.name}/{other})", piola=self.piola)
 
     def as_component_first(self) -> np.ndarray:
         """Return packed coefficients with shape ``(dim, num_elements, el_dof)``."""
@@ -1937,7 +1954,17 @@ class VectorDGField:
         method assumes component spaces use compatible quadrature layouts, which
         is true for the common ``V * V`` case.
         """
-        return np.stack([component.values() for component in self.components], axis=0)
+        values = np.stack([component.values() for component in self.components], axis=0)
+        return self._physical(values, self.components[0].space.quad_data.Krf_quads)
+
+    def values_at_ref(self, reference_points: np.ndarray) -> np.ndarray:
+        """Return physical values ``(dim, num_elements, num_points)`` at reference points."""
+        values = np.stack([component.values_at_ref(reference_points) for component in self.components], axis=0)
+        return self._physical(values, reference_points)
+
+    def _physical(self, values: np.ndarray, reference_points: np.ndarray) -> np.ndarray:
+        """Apply the Piola map to component values if this field needs it."""
+        return self.components[0].space.mesh.piola_values(values, reference_points) if self.piola else values
 
     def l2_norm(self) -> float:
         """Return the physical vector :math:`L^2` norm."""

@@ -304,6 +304,8 @@ def evaluate_vector_error(
     )
     coefficients = field.as_component_first()
     numerical_values = np.einsum("dKi,iq->dKq", coefficients, basis, optimize=True)
+    if field.piola:
+        numerical_values = space.mesh.piola_values(numerical_values, error_points)
     difference = numerical_values - exact_values
     squared = difference * difference
     if spatial is not None:
@@ -330,6 +332,8 @@ def evaluate_vector_error(
             space.basis_at(reference_points),
             optimize=True,
         )
+        if field.piola:
+            sampled_numerical = space.mesh.piola_values(sampled_numerical, reference_points)
     sampled_difference = sampled_numerical - sampled_exact
     sampled_magnitude = np.sqrt(np.sum(sampled_difference * sampled_difference, axis=0))
     element_maximum = np.max(sampled_magnitude, axis=1)

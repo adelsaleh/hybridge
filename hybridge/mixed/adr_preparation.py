@@ -21,11 +21,17 @@ from hybridge.mixed.local_numpy import (
 )
 from hybridge.mixed.stabilization import resolve_diffusion_stabilization
 from hybridge.hdg.coefficients import beta_values_on_volume, reaction_values_on_volume
+from hybridge.hdg.metric import parent_face_values, parent_velocity
 
 
 @dataclass(frozen=True)
 class ADRPreparedData:
     """Coefficient samples and face moments shared by all ADR backends.
+
+    On curved elements ``source_rhs``, ``reaction_values``, ``beta_values``,
+    ``tau_total``, ``gamma`` and the dense face tables are given on the straight
+    parent triangle (:mod:`hybridge.hdg.metric`). ``beta_dot_normal``,
+    ``tau_advection`` and ``tau_diffusion`` are physical values.
 
     ``backends.adr_coefficients_cupy.prepare_adr_data_cupy`` fills the sample
     tables with CuPy arrays for raw-CUDA assembly; ``tau_diffusion`` and the
@@ -65,7 +71,8 @@ def recommended_diffusion_stabilization(
 
     Normal diffusivity is the maximum sampled value of n^T kappa n on
     each element-side incidence; it preserves discontinuous coefficients.  ``h_F`` is the element altitude normal to the
-    side, namely ``2*det(J_K)/J_F`` in the mesh's reference scaling.
+    side, namely ``2*det(J_K)/J_F`` in the mesh's reference scaling, and that of
+    the straight parent triangle on a curved element.
     ``device=True`` evaluates on the device and returns a CuPy array.
     """
     from hybridge.mixed.coefficients import normal_diffusivity_on_faces
@@ -238,6 +245,11 @@ def prepare_adr_data(
     else:
         beta_field = beta if isinstance(beta, VectorDGField) else hdg.as_vector_field(beta, space)
         beta_samples = beta_values_on_volume(beta_field, None, space)
+
+    if space.mesh.is_curved:
+        tau_total, gamma = (parent_face_values(values, space, trace_ref) for values in (tau_total, gamma))
+        reaction_samples = space.parent_values(reaction_samples)
+        beta_samples = parent_velocity(beta_samples, space)
 
     if dense_local_matrices:
         u_boundary_mass = matrices.boundary_mass_from_trace_stabilization(

@@ -83,7 +83,13 @@ def _evaluate_face_callable(values, mapped_points: np.ndarray, num_face_quads: i
     x, y = mapped_points[..., 0], mapped_points[..., 1]
     element = xp.broadcast_to(xp.arange(x.shape[0])[:, None], x.shape)
     local_face = xp.broadcast_to(xp.tile(xp.arange(3), num_face_quads), x.shape)
-    normal = None if normals is None else normals[element, local_face]
+    if normals is None:
+        normal = None
+    elif normals.ndim == 4:
+        # Curved faces: one normal per quadrature point, (K, 3, nq, 2).
+        normal = normals.transpose(0, 2, 1, 3).reshape(x.shape + (2,))
+    else:
+        normal = normals[element, local_face]
     try:
         signature = inspect.signature(values)
     except (TypeError, ValueError):
@@ -129,7 +135,8 @@ def _face_quadrature_values_from_scalar_input(
         face_points = _reference_edge_points_from_1d(trace_ref.quads).reshape(-1, 2)
         mapped_points = mesh.map_reference_points(face_points)
         flat_values = _normalize_callable_values(
-            _evaluate_face_callable(values, mapped_points, num_face_quads, normals=mesh.normals, t=t),
+            _evaluate_face_callable(values, mapped_points, num_face_quads, t=t,
+                                    normals=mesh.face_normals(trace_ref.quads) if mesh.is_curved else mesh.normals),
             mesh.num_tri,
             face_points.shape[0],
         )
@@ -199,8 +206,8 @@ def _project_quadrature_values(values: np.ndarray, space: DGSpace) -> np.ndarray
     expected = (space.mesh.num_tri, space.quad_data.Krf_w.shape[0])
     if values.shape != expected:
         raise ValueError(f"values must have shape {expected}; got {values.shape}")
-    rhs = values @ space.quad_data.weighted_phi
-    return np.ascontiguousarray(rhs @ space.quad_data.MKrf_inv, dtype=REAL_DTYPE)
+    rhs = space.parent_values(values) @ space.quad_data.weighted_phi
+    return np.ascontiguousarray(space.solve_reference_mass(rhs), dtype=REAL_DTYPE)
 
 
 def _normalize_values(values, num_elements: int, num_points: int, label: str) -> np.ndarray:
@@ -340,7 +347,14 @@ def _callable_beta_normal_flux(
         "beta[1]",
     )
     beta_values = beta_values.reshape(space.mesh.num_tri, num_face_quads, 3, 2).transpose(0, 2, 1, 3)
-    return np.einsum("Kfqd,Kfd->Kfq", beta_values, space.mesh.normals, optimize=True)
+    return _face_normal_component(beta_values, space, trace_ref)
+
+
+def _face_normal_component(values: np.ndarray, space: DGSpace, trace_space: DGTraceSpace) -> np.ndarray:
+    """Return ``v . n`` for face samples ``(K, 3, nq, 2)`` and the outward normals of the mesh."""
+    if space.mesh.is_curved:
+        return np.einsum("Kfqd,Kfqd->Kfq", values, space.mesh.face_normals(trace_space.quads))
+    return np.einsum("Kfqd,Kfd->Kfq", values, space.mesh.normals, optimize=True)
 
 
 def _is_callable_beta(beta) -> bool:
@@ -358,6 +372,7 @@ def _as_beta_field(beta, space: DGSpace) -> VectorDGField:
     if isinstance(beta, VectorDGField):
         if beta.dim != 2:
             raise ValueError("advection field must have two components")
+        beta.require_cartesian("an advection field")
         beta.components[0].space.assert_same_mesh(space)
         beta.components[1].space.assert_same_mesh(space)
         return beta
@@ -437,7 +452,8 @@ def _advective_normal_flux(
     trace_ref = _trace_ref(test_space, trace_space)
     beta_space = beta.components[0].space
     test_space.assert_same_mesh(beta_space)
-    if beta.components[1].space is beta_space:
+    beta.require_cartesian("the normal flux of an advection field")
+    if beta.components[1].space is beta_space and not test_space.mesh.is_curved:
         beta_basis = _basis_on_test_faces(beta_space, test_space, trace_space=trace_ref)
         beta_coeffs = np.empty((2,) + beta.components[0].coeffs.shape, dtype=REAL_DTYPE)
         beta_coeffs[0] = beta.components[0].coeffs
@@ -451,7 +467,7 @@ def _advective_normal_flux(
         )
 
     beta_values = _vector_values_on_test_faces(beta, test_space, trace_space=trace_ref)
-    return np.einsum("Kfqd,Kfd->Kfq", beta_values, test_space.mesh.normals, optimize=True)
+    return _face_normal_component(beta_values, test_space, trace_ref)
 
 
 def advective_boundary_normal(

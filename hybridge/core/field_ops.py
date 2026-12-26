@@ -196,6 +196,7 @@ def perpendicular_vector_field(
     """
     if flux.dim != 2:
         raise ValueError(f"perpendicular_vector_field expects two components; got {flux.dim}")
+    flux.require_cartesian("perpendicular_vector_field")
     qx, qy = flux.components
     if space is None:
         space = qx.space

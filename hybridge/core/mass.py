@@ -74,7 +74,12 @@ def set_weighted_mass_from_values(out: np.ndarray, weight_values: np.ndarray, sp
             "weight_values must have shape "
             f"({space.mesh.num_tri}, {space.quad_data.Krf_w.shape[0]}); got {values.shape}"
         )
-    scaled_values = np.array(space.parent_values(values), copy=True)
+    return set_parent_mass_from_values(out, space.parent_values(values), space)
+
+
+def set_parent_mass_from_values(out: np.ndarray, values: np.ndarray, space: DGSpace) -> np.ndarray:
+    r"""Write :math:`\int_T w\phi_i\phi_j` on the straight parent triangles ``T`` into ``out``."""
+    scaled_values = np.array(values, copy=True)
     scaled_values *= space.mesh.aff_jacs[:, None]
     np.matmul(scaled_values, space.quad_data.weighted_phi_phi_flat, out=out.reshape(space.mesh.num_tri, -1))
     return out
