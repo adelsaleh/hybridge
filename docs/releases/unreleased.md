@@ -285,6 +285,26 @@ seen, the cause and the fix.
 Commit ids quoted in other documents refer to the development history, which
 is kept locally and is not published.
 
+## Tetrahedra
+
+43. **Advection-reaction on tetrahedral meshes, first version.**
+    `solve_advection_reaction_simplex` in
+    `hybridge/solvers/simplex_advection_reaction.py` solves
+    `beta . grad u + alpha u = f` on affine triangles and tetrahedra, for any
+    polynomial degree. `backend="numpy"` solves the trace system with
+    PyPardiso and `backend="cupy"` with AMGX on a scalar CSR matrix. All
+    local work consists of batched array operations on chunks of cells. For
+    now `beta` and `alpha` are constant on each cell, the trace is prescribed
+    on every boundary face, and a mesh comes from arrays of vertices and
+    cells or from `kuhn_box_mesh`. See the
+    [plan](../development/plans/tetrahedral_hdg.md).
+44. **One OpenBLAS thread for stacks of small matrices.**
+    `hybridge/runtime/blas_threads.py` limits the OpenBLAS of NumPy to one
+    thread while the cell chunks of entry 43 run. With its default of one
+    thread per CPU, one `np.linalg.solve` with 120 unknowns took 116 ms
+    instead of 0.5 ms on a host with 24 cores. The 2D solvers do not use the
+    limit yet.
+
 ## Known gaps
 
 - On a machine without a CUDA driver, the device tests of several files stop

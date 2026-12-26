@@ -1,7 +1,9 @@
 # HDG On Tetrahedra: Reference Simplices, Bases And Reference Integrals
 
-Date: 2026-11-22. Requested by the user. Status: milestone 1 in progress; nothing in
-three dimensions is supported yet. Tracked in `TODO.md`, "Tetrahedral Elements".
+Date: 2026-11-22; later milestones revised 2026-12-26. Requested by the user. Status: stages A to
+C of milestone 1 are done and stage D is open. Advection-reaction with coefficients constant on
+each cell is solved on tetrahedral meshes with NumPy and CuPy ("Later milestones"). Tracked in
+`TODO.md`, "Tetrahedral Elements".
 
 ## Goal
 
@@ -116,15 +118,50 @@ Each stage is finished and reported before the next starts. Blocks follow the si
    present diffusion solver, on the reference element and then with geometry. For `alpha = 0`,
    the condensed matrix annihilates constant traces.
 
-## Later milestones
+## Later milestones: batched array operations in NumPy and CuPy
 
-1. Tetrahedral `DGMesh`: box meshes cut into six tetrahedra per cube and Gmsh import; face
-   orientation relative to sorted global vertex numbers.
-2. Spaces, fields and trace spaces in three dimensions.
-3. NumPy assembly, static condensation and global solve. Accepted when manufactured solutions
-   converge at rate `p+1` for `u` and `q` and at rate `p+2` after postprocessing.
-4. Numba, then CuPy and raw CUDA. AMGX face blocks have size `n_t`: the multicolor DILU smoother
-   accepts block sizes 1 to 10, which covers `p <= 3`.
+Decided with the user on 2026-12-26. The work per element is too large for one CUDA thread
+block (at `p = 4` a tetrahedron has 35 unknowns and its four faces have 60), and such kernels are
+hard to tune. The first implementation therefore uses batched array operations only, at the cost of more kernel
+launches. It is written once for NumPy and CuPy, for any degree and for `d = 2` and `3`. Numba and raw-CUDA
+kernels are the next optimization goal: every stage takes and returns plain arrays, so that a
+kernel can replace it.
+
+| Step | Contents | State |
+|---|---|---|
+| 1 | Affine meshes with faces oriented by increasing global vertex numbers, box meshes with six tetrahedra per cube, spaces, projections and error norm (`hybridge/core/simplex/`) | done 2026-12-26 |
+| 2 | Static condensation, COO and CSR trace matrix, reconstruction (`hybridge/hdg/simplex_condensation.py`) | done 2026-12-26 |
+| 3 | Advection-reaction with coefficients constant on each cell (`hybridge/transport/simplex.py`, `hybridge/solvers/simplex_advection_reaction.py`), solved with PyPardiso or AMGX | done 2026-12-26 |
+| 4 | Advection field and reaction that vary inside a cell; conflict averaging for every face orientation | open |
+| 5 | Mixed diffusion (stage D) and postprocessing of degree `p+1`. Accepted when `u` and `q` converge at rate `p+1` and the postprocessed `u` at rate `p+2` | open |
+| 6 | Advection-diffusion-reaction, Gmsh meshes, field output; Numba and CUDA kernels; matrices, preconditioners and solvers with face blocks | open |
+
+- **Classes.** `SimplexMesh`, `SimplexDGSpace` and `SimplexDGField` are new. They are to be merged
+  with `DGMesh` and `DGSpace` later; the 2D classes, kernels and results do not change.
+- **Chunks.** The cells are processed in chunks of bounded memory: on the host thread pool, with
+  one OpenBLAS thread each, or one after the other on the GPU. A chunk takes a fixed number of
+  array operations.
+- **Trace matrix.** It is a scalar COO or CSR matrix first, so that the general AMGX solvers
+  apply. Face blocks have size `n_t`; the multicolor DILU smoother of AMGX accepts block sizes 1
+  to 10, which covers `p <= 3`.
+- **Boundary.** The trace is prescribed on every boundary face, as with
+  `boundary_mode="eliminate"` in 2D.
+
+The table gives the assembly time per tetrahedron in microseconds, measured on 2026-12-26 on box
+meshes of 750 to 196,608 cells in double precision. On the GPU, the batched LU factorization and
+solve take about half of the time from `p = 2` on, and with the product `C (A^{-1} B)` at least
+60 %. These two stages are the first candidates for kernels.
+
+| `p` | GPU: local blocks | GPU: LU and solve | GPU: `C (A^{-1} B)` | GPU: write to CSR | GPU: whole assembly | Host: whole assembly |
+|---|---|---|---|---|---|---|
+| 1 | 0.005 | 0.024 | 0.040 | 0.005 | 0.092 | 1.17 |
+| 2 | 0.018 | 0.119 | 0.044 | 0.018 | 0.254 | 2.55 |
+| 3 | 0.058 | 0.366 | 0.289 | 0.050 | 0.881 | 6.52 |
+| 4 | 0.158 | 0.988 | 0.445 | 0.108 | 1.93 | 15.2 |
+| 6 | 0.777 | 6.23 | 3.40 | 0.357 | 11.3 | 62.1 |
+| 8 | 2.65 | 26.9 | 13.8 | 0.932 | 45.7 | 187 |
+
+GPU: RTX PRO 5000 Blackwell. Host: Xeon w7-3455, 24 threads.
 
 ## Acceptance
 
