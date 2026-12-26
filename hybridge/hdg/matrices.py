@@ -50,7 +50,8 @@ def stiffness_mats(space: DGSpace) -> np.ndarray:
         A^K_{ij} = \int_K \nabla \phi_i \cdot \nabla \phi_j\,dx.
 
     The gradients are mapped from the reference element using the affine
-    inverse transpose stored by :class:`hybridge.core.mesh.DGMesh`.
+    inverse transpose stored by :class:`hybridge.core.mesh.DGMesh`, and on
+    curved elements with the derivative of the element map at every point.
     """
     mesh = space.mesh
     q = space.quad_data
@@ -60,7 +61,7 @@ def stiffness_mats(space: DGSpace) -> np.ndarray:
         q.dbas_of_quads,
         optimize=True,
     )
-    return np.einsum(
+    matrices = np.einsum(
         "K,q,Kciq,Kcjq->Kij",
         mesh.aff_jacs,
         q.Krf_w,
@@ -68,6 +69,12 @@ def stiffness_mats(space: DGSpace) -> np.ndarray:
         gradients,
         optimize=True,
     )
+    if mesh.is_curved:
+        _, derivative = mesh.geometry.evaluate(q.Krf_quads)
+        gradients = np.einsum("KqDc,Diq->Kciq", np.linalg.inv(derivative), q.dbas_of_quads, optimize=True)
+        matrices[mesh.geometry.elements] = np.einsum(
+            "Kq,Kciq,Kcjq->Kij", np.linalg.det(derivative) * q.Krf_w, gradients, gradients, optimize=True)
+    return matrices
 
 
 def scalar_volume_residual(field: DGField, source_values: np.ndarray) -> np.ndarray:

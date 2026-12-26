@@ -108,8 +108,6 @@ class UpwindHDGTransportResidual(HDGTraceWorkspace):
         self.side_count = self.side_present.sum(axis=1)
         self.active_faces = (mesh.interior_face_mask if self.boundary_mode == "zero-flux"
                              else xp.ones((mesh.num_tri, 3), dtype=bool))
-        if self.space.mesh.is_curved:
-            self.curved_normals = self.space.mesh.face_normals(self.trace_host.quads)
         self.face_basis = trace.bas_of_bd_quads
         self._advection_bases = {}
         self.face_weighted_basis = trace.weighted_bas_of_bd_quads
@@ -260,7 +258,7 @@ class UpwindHDGTransportResidual(HDGTraceWorkspace):
                 self.beta_volume[:, :, component] = b @ beta_volume_basis
                 self.beta_face[:, :, :, component] = xp.einsum("ki,fiq->kfq", b, beta_face_basis)
             if self.space.mesh.is_curved:
-                self.normal_flux[:] = np.einsum("kfqd,kfqd->kfq", self.beta_face, self.curved_normals)
+                self.normal_flux[:] = mesh.normal_component(self.beta_face, self.trace_host.quads)
             else:
                 self.normal_flux[:] = xp.einsum("kfqd,kfd->kfq", self.beta_face, mesh.normals)
         from hybridge.hdg.stabilization import (effective_advection_normal_flux,

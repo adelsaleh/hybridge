@@ -74,8 +74,11 @@ def _adr_postprocess_samples(
             )
 
     curved = space.mesh.is_curved
-    normals = space.mesh.face_normals(qpost.quads_JGL) if curved else xp.asarray(space.mesh.normals)[:, :, None]
-    beta_n = beta_face[..., 0] * normals[..., 0] + beta_face[..., 1] * normals[..., 1]
+    if curved:
+        beta_n = space.mesh.normal_component(beta_face, qpost.quads_JGL)
+    else:
+        normals = xp.asarray(space.mesh.normals)[:, :, None]
+        beta_n = beta_face[..., 0] * normals[..., 0] + beta_face[..., 1] * normals[..., 1]
     # Upwind-family policies (None, ScaledUpwind, "lax-friedrichs",
     # "conflict-averaged-upwind") use the same rule as ADR assembly:
     # factor * |beta.n|, with the conflict-averaged interior repair.

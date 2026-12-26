@@ -353,7 +353,7 @@ def _callable_beta_normal_flux(
 def _face_normal_component(values: np.ndarray, space: DGSpace, trace_space: DGTraceSpace) -> np.ndarray:
     """Return ``v . n`` for face samples ``(K, 3, nq, 2)`` and the outward normals of the mesh."""
     if space.mesh.is_curved:
-        return np.einsum("Kfqd,Kfqd->Kfq", values, space.mesh.face_normals(trace_space.quads))
+        return space.mesh.normal_component(values, trace_space.quads)
     return np.einsum("Kfqd,Kfd->Kfq", values, space.mesh.normals, optimize=True)
 
 

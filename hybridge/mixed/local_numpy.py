@@ -69,6 +69,18 @@ else:
 LocalSolverBackend = Literal["numpy", "numba"]
 
 
+def _face_constant_stabilization(stabilization, space: DGSpace) -> np.ndarray:
+    """Return ``tau`` per face for tables that integrate it on straight faces.
+
+    On a curved face the factor of the straight mass matrix is ``s tau``, which varies along the
+    face. Curved meshes therefore accept only zero here and add their stabilization from face values.
+    """
+    tau = normalize_diffusion_stabilization(stabilization, space)
+    if np.any(tau):
+        require_affine(space.mesh, "mixed local matrices with one stabilization value per face")
+    return tau
+
+
 def diffusion_inverse_mass_blocks(diffusion, space: DGSpace) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     r"""Assemble local mass blocks for :math:`\kappa^{-1}`.
 
@@ -113,7 +125,7 @@ def diffusion_trace_lift(
     The result has shape ``(num_elements, 3, edg_dof, 3*el_dof)`` and maps the
     mixed local unknown vector ``[u_h, q_{x,h}, q_{y,h}]`` onto element faces.
     """
-    tau = normalize_diffusion_stabilization(stabilization, space)
+    tau = _face_constant_stabilization(stabilization, space)
     mesh = space.mesh
     q = space.quad_data
     trace_ref = space.trace_space("legacy-lagrange") if trace_space is None else trace_space
@@ -133,7 +145,7 @@ def diffusion_element_boundary_mats(
         trace_space: DGTraceSpace | None = None,
 ) -> np.ndarray:
     r"""Assemble local trace-coupling matrices for diffusion-reaction."""
-    tau = normalize_diffusion_stabilization(stabilization, space)
+    tau = _face_constant_stabilization(stabilization, space)
     mesh = space.mesh
     q = space.quad_data
     trace_ref = space.trace_space("legacy-lagrange") if trace_space is None else trace_space
@@ -162,7 +174,7 @@ def _local_solver_pre_mats(reaction, stabilization, space: DGSpace, *, verbosity
             return _timed_call(label, verbosity, function, level=2)[0]
         return function()
 
-    tau = normalize_diffusion_stabilization(stabilization, space)
+    tau = _face_constant_stabilization(stabilization, space)
     mesh = space.mesh
     q = space.quad_data
 
@@ -404,7 +416,7 @@ def _local_solver_blocks_numpy(
 
 def local_solvers_numba(reaction, stabilization, space: DGSpace, *, diffusion=1.0) -> np.ndarray:
     """Build local solvers using Numba for the final block construction."""
-    if not _diffusion_is_identity(diffusion):
+    if space.mesh.is_curved or not _diffusion_is_identity(diffusion):
         # Tensor diffusion couples q_x and q_y through kappa^{-1}; use the
         # general dense local inverse while still allowing Numba trace assembly.
         return local_solvers_numpy(reaction, stabilization, space, diffusion=diffusion)
@@ -467,7 +479,7 @@ def interior_stabilization_mass_blocks(
         trace_space: DGTraceSpace | None = None,
 ) -> np.ndarray:
     """Return per-element-side trace mass blocks on interior faces."""
-    tau = normalize_diffusion_stabilization(stabilization, space)
+    tau = _face_constant_stabilization(stabilization, space)
     mesh = space.mesh
     trace_ref = space.trace_space("legacy-lagrange") if trace_space is None else trace_space
     valid_elements = mesh.interior_elements

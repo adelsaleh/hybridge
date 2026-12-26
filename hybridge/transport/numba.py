@@ -113,6 +113,9 @@ def assemble_local_advection_reaction_numba(
     beta_dot_normal = np.ascontiguousarray(beta_dot_normal, dtype=np.float64)
     if zero_boundary_flux:
         beta_dot_normal = beta_dot_normal.copy()
+    # gamma = tau - beta.n uses the same averaged velocity as tau.
+    effective_flux = hdg_stabilization.effective_advection_normal_flux(
+        beta_dot_normal, space.mesh, advection_stabilization)
     tau_face = hdg_stabilization.advection_trace_stabilization_values(
         space,
         beta_dot_normal,
@@ -122,7 +125,7 @@ def assemble_local_advection_reaction_numba(
     tau_face = np.ascontiguousarray(parent_face_values(tau_face, space, trace_ref), dtype=np.float64)
     if zero_boundary_flux:
         tau_face = tau_face.copy()
-        _zero_boundary_face_values(space, beta_dot_normal, tau_face)
+        _zero_boundary_face_values(space, beta_dot_normal, effective_flux, tau_face)
     if isinstance(reaction, QuadratureScalar):
         reaction.check(space)
         reaction_values = np.ascontiguousarray(reaction.values(np), dtype=np.float64)
@@ -152,7 +155,7 @@ def assemble_local_advection_reaction_numba(
         np.ascontiguousarray(trace_ref.weighted_bas_of_bd_quads, dtype=np.float64),
         np.ascontiguousarray(trace_ref.weighted_bas1d_of_ref_edg_qds, dtype=np.float64),
         beta_volume,
-        parent_face_values(beta_dot_normal, space, trace_ref),
+        np.ascontiguousarray(parent_face_values(effective_flux, space, trace_ref)),
         tau_face,
         reaction_values,
     )

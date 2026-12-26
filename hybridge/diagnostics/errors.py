@@ -499,7 +499,9 @@ def evaluate_trace_error(
     a unit edge normal of arbitrary sign; for a transport trace, ``|beta . n|`` gives the
     norm the upwind flux uses. ``edge_quad_1d`` evaluates the norms with that many
     Gauss-Legendre points per edge instead (for exact traces of limited smoothness); the
-    edgewise projection stays the trace space's own.
+    edgewise projection stays the trace space's own. On curved edges the norms use the arc
+    length, ``h_F`` is the chord and ``P_F`` the projection used for boundary data
+    (:meth:`DGTraceSpace.boundary_coefficients`).
     """
     from hybridge.core.field_ops import _edge_points, project_callable_to_trace
 

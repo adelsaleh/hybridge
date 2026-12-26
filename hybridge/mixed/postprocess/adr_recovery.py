@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from hybridge.core.mesh import require_affine
+
 
 def primal_rows(order):
     """Dimension of the p+1 mixed Neumann/trace/mean system."""
@@ -33,6 +35,7 @@ class TensorPrimalAssembly:
 
     def __init__(self, space, cache, *, xp=np):
         """Cache the geometry and reference products of one space; no PDE coefficient is kept."""
+        require_affine(space.mesh, "TensorPrimalAssembly")
         self.xp, self.space, self.cache = xp, space, cache
         q = cache.post_space.quad_data
         self.d, self.e = cache.post_space.el_dof, q.edg_dof
@@ -128,6 +131,7 @@ class CachedTotalFlux:
 
     def __init__(self, space, cache):
         """Factor the fixed-geometry correction map once on the current device, and check it."""
+        require_affine(space.mesh, "CachedTotalFlux")
         from hybridge.runtime.optional import require_cupy_device
         from hybridge.linalg.gpu.cublas_batched import lu_solve_batched_cublas
         cp = require_cupy_device()

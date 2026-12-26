@@ -214,6 +214,102 @@ arrays. The pointwise diffusion tensor of the whole mesh takes 44 MB for `p = 4`
 all rates above. The pointwise tables cost up to a factor 4.3 in reconstruction, so compact tables
 are listed in `TODO.md`.
 
+## Verification of fluxes and normals
+
+Done on 2026-12-26 for the host paths, after the results above, in `tests/test_curved_fluxes.py`.
+
+**Method.** `tests/curved_reference.py` evaluates the HDG equations of a computed solution directly on
+the curved elements: gradients `DF⁻ᵀ ∇φ`, flux `DF q / J`, `dx = J dξ`, and on every face the normal and
+the length element from the tangent `DF t`. It uses no normals, length ratios, orientation flags or
+parent-triangle formulas of the package, and pairs the two sides of an edge by their end vertices. The
+meshes are the disk, an ellipse, a star with polynomial edges and an annulus. The last three contain a
+curved interface. Their nodes and elements are renumbered, the vertices of each element are rotated,
+and half of the elements are listed clockwise.
+
+**Equations.** Largest residual divided by its largest term, over all solves. The limit set before the
+runs was 1e-10.
+
+| Path, NumPy and Numba | solves | element equations | transmission | balance per element | recoveries |
+|---|---|---|---|---|---|
+| transport | 520 | 1.1e-13 | 5.4e-14 | 6.3e-13 | |
+| advection-diffusion-reaction | 128 | 1.7e-14 | 2.2e-14 | 1.9e-13 | 1.8e-14 |
+| Poisson solver | 96 | 5.2e-14 | 1.9e-14 | 4.1e-13 | 1.4e-15 |
+| explicit transport residual | 32 | 1.1e-15 | 9.8e-16 | 1.4e-15 | |
+
+The cases combine every boundary mode, every stabilization, both trace bases, coefficients as DG fields
+and at the quadrature points, and scalar, symmetric, full and variable diffusion. Some velocities jump
+between elements, with outflow on both sides of an edge. The flux through the wall balances sources and
+reaction on the whole domain to 4.1e-15.
+
+The tests notice planted errors: no length ratio, the ratio applied twice or in reversed point order,
+normals of the chord, no Jacobian. The reversed order shows only on the ellipse and the star, where the
+ratio varies along an edge; the earlier tests used circles.
+
+**Normals and lengths.** They agree with the element map to 1e-13, close every element
+(`∮ x·n ds = 2|K|`) and point outward on the concave wall. Both sides of an interface give identical
+values at points that are symmetric to the last bit. The Gauss-Lobatto points of the package are
+symmetric to 3e-15 only, also on straight meshes. Every function that computes `β·n` gives the same
+values, and stabilization laws receive the normal of the curve.
+
+**Audit.** 56 files read mesh geometry. Every host use belongs to one of three classes.
+
+| Class | Where |
+|---|---|
+| evaluates the curved geometry | `core/` (mesh, spaces, projection, masses, transfer, coefficients), `hdg/coefficients.py`, stiffness in `hdg/matrices.py`, `mixed/coefficients.py`, `mixed/stabilization.py`, `mixed/postprocess/`, `transport/residual.py`, `diagnostics/errors.py`, `io/raster.py` |
+| parent triangle with converted coefficients | `mixed/adr_*.py`, `solvers/diffusion_curved.py`, `solvers/advection_host.py`, `transport/numba.py`, `transport/local_numpy.py`, masses and faces in `hdg/matrices.py` |
+| raises | continuous Galerkin, Gram matrices, positivity, guiding-center and band diagnostics, adaptivity, the Poisson kernels of `mixed/numba.py`, and every device array through `core/device.py` |
+
+The length ratio `s` enters each path once: in `mixed/adr_preparation.py`, `transport/curved.py`,
+`solvers/advection_host.py`, `transport/residual.py` (after conflict averaging),
+`mixed/postprocess/flux.py` and `total_flux.py`. The functions of `hdg/matrices.py` expect values that
+contain it; the `*_from_normal_flux` functions of `transport/local_numpy.py` multiply by it.
+
+**Defects found and fixed.** None of them changed a solution or a rate reported above: 120,576 arrays
+of small transport, ADR and Poisson solves (matrices, right-hand sides, fields, fluxes; straight and
+curved meshes) are bitwise equal to those of commit 141a23a, apart from the matrices of the first item.
+
+- With conflict averaging, the local matrices returned by the Numba transport assembly used `τ − β·n`
+  with the velocity before averaging, also on straight meshes. The entries differed by up to 23 %. The
+  trace system and the reconstruction do not read them.
+- A flow along a curved interface, given at the quadrature points, had `β·n` of the size of rounding
+  instead of zero. The global solves were not affected, but the explicit residual took the faces for
+  active ones of deficient rank and raised. `DGMesh.normal_component` now sets values below
+  `16 ε |β|` on curved faces to zero, for every function that computes `β·n`.
+- `stiffness_mats` and `scalar_volume_residual` used gradients of the parent triangle.
+- The mixed local matrices with one stabilization value per face, and two parts of the device recovery,
+  had no guard. They now raise on curved meshes.
+
+**Constant state.** `u = 1` in a uniform flow is not reproduced to rounding on circular and elliptic
+edges, because the metric of an arc is no polynomial. Largest error on meshes of 96, 384 and 1536
+elements:
+
+| Mesh | `p` | default rule | rate | `volume_degree=2p+2` |
+|---|---|---|---|---|
+| ellipse | 1 | 4.3e-4, 5.2e-5, 6.5e-6 | 3 | 5.6e-4, 6.8e-5, 8.8e-6 |
+| ellipse | 2 | 5.0e-6, 3.4e-7, 2.1e-8 | 4 | 1.7e-8, 2.7e-10, 4.3e-12 |
+| ellipse | 3 | 2.8e-8, 1.1e-9, 3.4e-11 | 5 | 6.2e-11, 5.9e-13, 1.8e-14 |
+| ellipse | 4 | 5.7e-9, 9.0e-11, 1.4e-12 | 6 | 5.9e-13, 4.9e-14, 4.6e-14 |
+
+The error is one order smaller than that of the scheme, so the default rule stays. Polynomial edges of
+degree up to `p+2` keep the constant to rounding.
+
+**Rates.** On the ellipse with a symmetric diffusion tensor, `u`, `q` and the total flux in `RT_p`
+converge at rate `p+1` or better and `u*` at `p+2` or better, `p = 1..4`. Transport through a curved
+interface where the reaction jumps reaches `p+1` with arcs and 2 with chords.
+
+**Degree of polynomial edges.** With data on the true wall, edges of degree `q` limit the rates to `q+1/2`
+for the flux and for transport along a closed wall, and to `q+3/2` for `u` and `u*` with a wall
+value. The table shows the last rates for `p = 4`. Optimal rates of all quantities need `q ≥ p+1`; the
+mesh builders use 4 unless told otherwise.
+
+| `q` | closed-wall transport | `u` | flux | `u*` |
+|---|---|---|---|---|
+| 1 (straight) | 1.54 | 2.01 | 1.52 | 2.01 |
+| 2 | 2.49 | 3.53 | 2.48 | 3.53 |
+| 3 | 3.48 | 4.46 | 3.52 | 4.47 |
+| 4 | 4.47 | 5.49 | 4.46 | 5.48 |
+| 5 | 5.52 | 5.46 | 5.49 | 6.39 |
+
 ## References
 
 - Gordon, Hall, *Transfinite element methods: blending-function interpolation over arbitrary

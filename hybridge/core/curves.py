@@ -235,7 +235,9 @@ class PolarCurve(_AngularCurve):
     radius
         Vectorized smooth function ``r(s) > 0`` of period ``2 pi``.
     degree
-        Degree ``q`` of the polynomial that replaces the curve on each edge.
+        Degree ``q`` of the polynomial that replaces the curve on each edge. Solutions of
+        degree ``p`` keep their rates with ``q >= p + 1``; a lower degree adds an error
+        ``O(h^(q+1/2))`` to the flux and to transport along a closed wall.
     """
 
     center: tuple[float, float]

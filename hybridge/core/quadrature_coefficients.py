@@ -34,6 +34,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from hybridge.core.mesh import curved_normal_component
 from hybridge.runtime.precision import REAL_DTYPE
 
 __all__ = ["QuadratureVectorField", "QuadratureScalar", "is_quadrature_coefficient"]
@@ -150,10 +151,7 @@ def _single_valued_normal_flux(law, space, trace_space, xp):
     second = slots[interior, 1]
     same = orientations[first[interior]] == orientations[second]
     points = _side_points(space, trace_space, xp)
-    if xp is np and mesh.is_curved:
-        normals = mesh.face_normals(trace_space.quads).reshape(3 * num_tri, -1, 2)
-    else:
-        normals = _mesh_normals(space, xp).reshape(3 * num_tri, 1, 2)
+    normals = _mesh_normals(space, xp).reshape(3 * num_tri, 1, 2)
     first_device = xp.asarray(first)
     owned = points[first_device]
     bx, by = law(owned[..., 0], owned[..., 1])
@@ -162,6 +160,12 @@ def _single_valued_normal_flux(law, space, trace_space, xp):
     by = _broadcast(by, shape, xp)
     own_normals = normals[first_device]
     flux_first = bx * own_normals[..., 0] + by * own_normals[..., 1]
+    if xp is np and mesh.is_curved:
+        edges = mesh.geometry.edge_ids
+        owners, faces = np.divmod(first[edges], 3)
+        curved_normals = mesh.geometry.face_normals(trace_space.quads)[mesh.geometry.element_slot[owners], faces]
+        flux_first[edges] = curved_normal_component(
+            np.stack((bx[edges], by[edges]), axis=-1), curved_normals, np.ones(edges.size, dtype=bool))
     flux = xp.empty((3 * num_tri, points.shape[1]), dtype=REAL_DTYPE)
     flux[first_device] = flux_first
     if second.size:
@@ -402,10 +406,10 @@ class QuadratureVectorField:
         faces = [xp.asarray(field_values_at_ref(component, reference.reshape(-1, 2), device=device))
                  .reshape(num_tri, nqf, 3).transpose(0, 2, 1) for component in beta.components]
         if xp is np and space.mesh.is_curved:
-            normals = space.mesh.face_normals(trace_space.quads)
+            normal_flux = space.mesh.normal_component(np.stack(faces, axis=-1), trace_space.quads)
         else:
             normals = _mesh_normals(space, xp)[:, :, None]
-        normal_flux = faces[0] * normals[..., 0] + faces[1] * normals[..., 1]
+            normal_flux = faces[0] * normals[..., 0] + faces[1] * normals[..., 1]
         return cls(space, trace_space, volume, normal_flux, single_valued=False,
                    name=getattr(beta, "name", "beta_h") if name is None else name)
 

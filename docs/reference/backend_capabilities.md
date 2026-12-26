@@ -88,7 +88,8 @@ A mesh has curved edges if it is built with `curved=True` or by
   their circular walls, interfaces and fillets exactly;
 - `gmsh_smooth_star_mesh` and `gmsh_geo_mesh` (CAD boundaries) use polynomial
   edges of degree `curve_degree` (default 4), with geometric error
-  `O(h^(curve_degree+1))`.
+  `O(h^(curve_degree+1))`. Use `curve_degree >= p+1`: a lower degree limits the
+  flux and closed-wall transport to the rate `curve_degree + 1/2`.
 
 A mesh is rejected with an error when an element map is not invertible, for
 example where the mesh is coarser than a sharp feature of the wall.

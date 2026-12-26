@@ -290,7 +290,9 @@ class DGTraceSpace:
         """Return boundary data coefficients for this trace basis.
 
         Nodal trace spaces store point values at interpolation nodes.  Non-nodal
-        trace spaces store L2-projected coefficients in the edge basis.
+        trace spaces store L2-projected coefficients in the edge basis. On a curved
+        edge the projection is taken in the edge coordinate, not in arc length: the
+        error is then orthogonal to ``v.n`` of the mapped flux test functions.
         """
         mesh = self.space.mesh
         trace_coeffs = np.zeros(self.space.layout.trace_shape, dtype=REAL_DTYPE)

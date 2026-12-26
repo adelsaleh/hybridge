@@ -132,8 +132,7 @@ def element_beta_normal(beta, space, trace_space, *, xp=np, t=None):
     face = beta.face_values(space, trace_space, xp=xp, t=t)
     if xp is np:
         if space.mesh.is_curved:
-            normals = space.mesh.face_normals(trace_space.quads)
-            return np.ascontiguousarray(np.einsum("kfqi,kfqi->kfq", face, normals))
+            return np.ascontiguousarray(space.mesh.normal_component(face, trace_space.quads))
         normals = space.mesh.normals
     else:
         from hybridge.core.device import as_cupy_space

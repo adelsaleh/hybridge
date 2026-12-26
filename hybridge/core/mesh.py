@@ -33,6 +33,8 @@ _MESH_CACHE_MAGIC = b"HDGFEM_MESH_CACHE_V2\n"
 _DEFAULT_MESH_CACHE_DIR = Path(".cache") / "hybridge" / "meshes"
 _UNIFORM_GMSH_MAX_EDGE_FACTOR = 4.0
 _MESH_VALIDATION_CHUNK_SIZE = 262_144
+# Bound of the rounding error of v.n on a curved face over |v_x| + |v_y| (measured: 1e-15).
+_TANGENTIAL_ROUNDING = 16.0 * np.finfo(np.float64).eps
 
 
 def default_mesh_cache_dir() -> Path:
@@ -680,6 +682,20 @@ class DGMesh:
             normals[self.geometry.elements] = self.geometry.face_normals(t)
         return normals
 
+    def normal_component(self, vectors: np.ndarray, t: np.ndarray) -> np.ndarray:
+        """Return ``v . n`` ``(num_elements, 3, num_points)`` for face values ``(num_elements, 3, num_points, 2)``.
+
+        ``t`` is the face coordinate of :meth:`face_normals`. On curved faces a component below
+        the rounding error of the product is set to zero, so that a flow along the face has no
+        normal flux, as along a straight edge.
+        """
+        normal = vectors[..., 0]*self.normals[:, :, None, 0] + vectors[..., 1]*self.normals[:, :, None, 1]
+        if self.geometry is not None:
+            rows = self.geometry.elements
+            normal[rows] = curved_normal_component(
+                vectors[rows], self.geometry.face_normals(t), self.geometry.face_edges >= 0)
+        return normal
+
     def flatten_mapped_reference_points(self, reference_points: np.ndarray) -> np.ndarray:
         """Return mapped reference points as ``(num_elements*num_points, 2)``."""
         return self.map_reference_points(reference_points).reshape(-1, 2)
@@ -703,6 +719,17 @@ class DGMesh:
             curved = rows >= 0
             xi[curved] = self.geometry.invert(points[curved], rows[curved])
         return np.ascontiguousarray(xi, dtype=REAL_DTYPE)
+
+
+def curved_normal_component(vectors: np.ndarray, normals: np.ndarray, curved: np.ndarray) -> np.ndarray:
+    """Return ``v . n`` ``(..., nq)`` for ``(..., nq, 2)`` arrays, without rounding noise on curved faces.
+
+    ``curved`` marks the curved faces, with the leading axes of the vectors.
+    """
+    x, y = vectors[..., 0], vectors[..., 1]
+    normal = x*normals[..., 0] + y*normals[..., 1]
+    normal[curved[..., None] & (np.abs(normal) <= _TANGENTIAL_ROUNDING*(np.abs(x) + np.abs(y)))] = 0.0
+    return normal
 
 
 def require_affine(mesh: DGMesh, what: str) -> None:
@@ -1766,8 +1793,9 @@ def gmsh_geo_mesh(mesh_size: float, *, path, curved: bool = False, curve_degree:
 
     With ``curved=True`` every edge on a curve of the source that is not a
     line becomes a polynomial of degree ``curve_degree`` through points of that
-    curve; its distance to the curve is ``O(h^(curve_degree + 1))``. Otherwise
-    the domain is the polygon through the mesh vertices.
+    curve; its distance to the curve is ``O(h^(curve_degree + 1))``. Take at
+    least ``p + 1`` for solutions of degree ``p``. Otherwise the domain is the
+    polygon through the mesh vertices.
     """
     import hashlib
     path = Path(path).resolve(strict=True)
@@ -1862,8 +1890,9 @@ def gmsh_smooth_star_mesh(
 
     ``curved=True`` moves the wall vertices onto the star along rays from
     ``center`` and replaces each wall edge by a polynomial of degree
-    ``curve_degree`` through points of the star; the hole becomes an exact
-    circle. ``boundary_points`` still bounds the size of the wall edges.
+    ``curve_degree`` through points of the star; take at least ``p + 1`` for
+    solutions of degree ``p``. The hole becomes an exact circle.
+    ``boundary_points`` still bounds the size of the wall edges.
     """
     boundary_points = int(boundary_points)
     mode = int(mode)
