@@ -35,7 +35,8 @@ algorithm, API, backend, or release contracts.
 - [`tetrahedral_hdg.md`](tetrahedral_hdg.md): HDG on affine tetrahedra, starting with the
   reference triangle and tetrahedron, their bases (orthogonal, Bernstein, modified C0, nodal on
   equispaced, warp and blend, recursive and Fekete nodes), the reference integrals, and HDG tests
-  in four stages (reaction, geometry, advection, diffusion).
+  in four stages (reaction, geometry, advection, diffusion); then the solvers with batched
+  NumPy and CuPy operations, of which advection-reaction exists.
 
 ## Ownership And Lifecycle
 
