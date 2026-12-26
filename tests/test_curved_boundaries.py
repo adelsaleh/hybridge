@@ -7,7 +7,7 @@ import pytest
 
 from curved_meshes import annulus_arrays, disk_arrays
 from hybridge.core.curves import CircleCurve, PolarCurve, PolynomialCurve
-from hybridge.core.geometry import iter_geometry_path
+from hybridge.core.geometry import iter_geometry_path, polygon_from_geo
 from hybridge.core.mesh import (
     DGMesh, follow_curves, gmsh_geo_mesh, gmsh_smooth_star_mesh, gmsh_vane_anode_mesh, vane_tip_fillets)
 from hybridge.core.space import DGSpace
@@ -91,11 +91,24 @@ Curve Loop(1) = {1}; Curve Loop(2) = {2}; Plane Surface(1) = {1, 2};
 
 
 def test_iter_wall(tmp_path):
+    """Published points on every component, the closed-form area, and meshes without stray nodes."""
     pytest.importorskip("gmsh")
+    wall = polygon_from_geo(iter_geometry_path(), samples_per_curve=512)
+    np.testing.assert_allclose(wall.bounds, [[4.1053, -4.5526], [8.3938, 4.7196]], atol=1.0e-9)
+    published = [  # R, Z in metres, contour ITER_D_2N9J75 v1.7
+        (4.2141, -2.5774), (4.5260, -3.0766), (4.4745, -3.2775),  # inner baffle, start of the inner target
+        (4.1882, -3.8826), (4.4915, -3.9065), (4.6453, -3.7432),  # inner reflector plate and pumping slot
+        (4.8139, -3.7064), (5.1332, -3.8209), (5.2526, -3.9824),  # dome
+        (5.2723, -4.2608), (5.5566, -4.5450), (5.5642, -3.9235),  # outer reflector plate, outer target
+        (5.7084, -3.4669), (6.1549, -3.2296), (6.2661, -3.0434),  # outer baffle, end of the outer wall
+        (8.3938, 0.6354), (6.5524, 3.9256), (4.9354, 4.7196), (4.1053, 0.5402)]  # outer, top and inner wall
+    assert np.max(wall.boundary_distance(published)) < 5.0e-4
+    exact = 27.9826461245  # polygon of the 24 corners minus the circular segments of both baffles and the dome
     options = dict(path=iter_geometry_path(), cache_dir=tmp_path, log_cache=False)
-    reference = _area(gmsh_geo_mesh(0.1, curved=True, curve_degree=6, **options))
-    curved, straight = (_area(gmsh_geo_mesh(0.2, curved=flag, **options)) for flag in (True, False))
-    assert abs(curved / reference - 1.0) < 5.0e-6 < 1.0e-4 < abs(straight / reference - 1.0)
+    for size in (0.4, 0.2):
+        curved, straight = (gmsh_geo_mesh(size, curved=flag, **options) for flag in (True, False))
+        assert abs(_area(curved) / exact - 1.0) < 1.0e-9 < 1.0e-4 < _area(straight) / exact - 1.0
+        assert len(np.unique(curved.triangles)) == len(curved.node_coords)
 
 
 def test_magnetron_walls_are_exact(tmp_path):

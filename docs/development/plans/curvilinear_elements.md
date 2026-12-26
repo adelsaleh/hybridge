@@ -207,7 +207,8 @@ arrays. The pointwise diffusion tensor of the whole mesh takes 44 MB for `p = 4`
 - Flux recovery supports `RT_projection` only; `l2_closest` would measure distance on the parent
   triangles and raises.
 - A corner between two wall edges that meet at a flat angle is split by exchanging an edge with the
-  neighbour. Where this is impossible the mesh is rejected; the ITER wall needs `h <= 0.4`.
+  neighbour. Where this is impossible the mesh is rejected. The ITER wall has no such corner and was
+  accepted at every size tried, `h = 0.05` to `0.8`.
 
 **Open points, settled.** `u*` converges at rate `p+2`, and the default volume rule is sufficient for
 all rates above. The pointwise tables cost up to a factor 4.3 in reconstruction, so compact tables

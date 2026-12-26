@@ -286,10 +286,11 @@ def shaped_domain(
     opening_angle: float = 60.0, inner_radius: float = 0.48,
     elongation: float = 1.7, triangularity: float = 0.33,
 ) -> PolygonDomain:
-    """Return a horseshoe, Pac-Man, or sampled supplied ITER wall.
+    """Return a horseshoe, Pac-Man, or the sampled ITER wall.
 
-    ITER retains the source coordinates and evaluates the Gmsh curves for
-    interior sampling. Meshing uses the original curved geometry directly.
+    ITER keeps the coordinates of its file, R and Z in metres, and evaluates
+    the Gmsh curves for interior sampling. Meshing uses the curved geometry
+    directly.
     """
     if kind not in {"horseshoe", "pacman", "iter"}:
         raise ValueError(f"unknown shaped domain {kind!r}")
@@ -299,8 +300,8 @@ def shaped_domain(
         raise ValueError("boundary_points must be an integer of at least 32")
     if kind == "iter":
         if radius != 1.0 or elongation != 1.7 or triangularity != 0.33:
-            raise ValueError("ITER uses the supplied wall coordinates; analytic shape overrides are unsupported")
-        return polygon_from_geo(iter_geometry_path(), samples_per_curve=max(256, int(boundary_points)//12))
+            raise ValueError("ITER has fixed wall coordinates; analytic shape overrides are unsupported")
+        return polygon_from_geo(iter_geometry_path(), samples_per_curve=max(256, int(boundary_points)//24))
     else:
         if not np.isfinite(opening_angle) or not 0 < opening_angle < 180:
             raise ValueError("opening_angle must be between zero and 180 degrees")
@@ -320,7 +321,7 @@ def shaped_domain(
 __all__ = ["DiskDomain", "MeshDomain", "PolygonDomain", "shaped_domain", "polygon_from_geo", "iter_geometry_path"]
 
 def iter_geometry_path():
-    """Return the bundled user-supplied ITER wall geometry."""
+    """Return the bundled ITER first wall and divertor, in R and Z in metres; the file cites its sources."""
     from pathlib import Path
     return Path(__file__).with_name("geometries") / "ITER.geo"
 
@@ -328,7 +329,7 @@ def iter_geometry_path():
 def polygon_from_geo(path, *, samples_per_curve=1024):
     """Sample a single closed Gmsh surface boundary without generating a mesh.
 
-    Evaluate the actual Line/Spline/BSpline curves, not their control polygon.
+    Evaluate the actual Line/Circle/Spline/BSpline curves, not their control polygon.
     Reject holes and disconnected loops rather than silently filling them.
     """
     import gmsh
