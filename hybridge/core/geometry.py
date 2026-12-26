@@ -320,10 +320,17 @@ def shaped_domain(
 
 __all__ = ["DiskDomain", "MeshDomain", "PolygonDomain", "shaped_domain", "polygon_from_geo", "iter_geometry_path"]
 
-def iter_geometry_path():
-    """Return the bundled ITER first wall and divertor, in R and Z in metres; the file cites its sources."""
+def iter_geometry_path(*, pumped_region: bool = False):
+    """Return the bundled ITER first wall and divertor, in R and Z in metres; the files cite their sources.
+
+    By default the dome is attached to the reflector plates and the wall is one
+    closed loop, as :func:`shaped_domain` and :func:`polygon_from_geo` need.
+    With ``pumped_region=True`` the dome is a separate body above the pumped
+    region, with the pumping surface as physical curve ``"pump"``; that domain
+    has a hole and is meant for :func:`hybridge.core.mesh.gmsh_geo_mesh`.
+    """
     from pathlib import Path
-    return Path(__file__).with_name("geometries") / "ITER.geo"
+    return Path(__file__).with_name("geometries") / ("ITER_divertor.geo" if pumped_region else "ITER.geo")
 
 
 def polygon_from_geo(path, *, samples_per_curve=1024):

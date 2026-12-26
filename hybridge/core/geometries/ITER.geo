@@ -18,7 +18,8 @@
 // - Where [2] passes behind the tiles, neighbouring components are extended until they meet: the inner
 //   wall by 4 cm down to the inner baffle, and each target and its reflector plate to a common corner.
 // - The dome is attached to the reflector plates across the two pumping slots, as in [2]. In [1] it is
-//   an island above the pump; this file needs one closed loop without holes.
+//   an island above the pump; this file needs one closed loop without holes. ITER_divertor.geo has the
+//   dome as a separate body and the pumped region.
 
 SetFactory("OpenCASCADE");
 lc = 0.07;  // mesh size for direct use in Gmsh; gmsh_geo_mesh sets its own

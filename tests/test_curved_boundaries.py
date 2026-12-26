@@ -111,6 +111,26 @@ def test_iter_wall(tmp_path):
         assert len(np.unique(curved.triangles)) == len(curved.node_coords)
 
 
+def test_iter_divertor_with_pumped_region(tmp_path):
+    """Free-standing dome: same targets as the closed wall, exact area, one hole."""
+    pytest.importorskip("gmsh")
+    path = iter_geometry_path(pumped_region=True)
+    with pytest.raises(ValueError, match="holes"):
+        polygon_from_geo(path, samples_per_curve=8)
+    mesh = gmsh_geo_mesh(0.3, path=path, curved=True, cache_dir=tmp_path, log_cache=False)
+    assert abs(_area(mesh) / 28.2842673577 - 1.0) < 1.0e-9  # outer loop minus dome, integrated along the curves
+    assert len(mesh.node_coords) - mesh.num_edg + mesh.num_tri == 0  # Euler number of a domain with one hole
+    lines = mesh.edge_lines(mesh.bnd_edges_inds)
+    start, step = lines[:, 0], lines[:, 1] - lines[:, 0]
+    published = np.array([  # R, Z in metres, contour ITER_D_2N9J75 v1.7
+        (4.4745, -3.2775), (4.1882, -3.8826), (4.4915, -3.9065),  # inner target and reflector plate
+        (4.6453, -3.7432), (4.8139, -3.7064), (5.0628, -3.7702), (5.2526, -3.9824),  # top of the dome
+        (5.2723, -4.2608), (5.5566, -4.5450), (5.5642, -3.9235), (5.7084, -3.4669)])  # outer plate, target, baffle
+    along = np.clip(np.einsum("pnk,nk->pn", published[:, None] - start, step) / np.sum(step**2, axis=1), 0.0, 1.0)
+    distance = np.linalg.norm(published[:, None] - start - along[..., None] * step, axis=2).min(axis=1)
+    assert np.max(distance) < 6.0e-4, distance
+
+
 def test_magnetron_walls_are_exact(tmp_path):
     """Areas of the interaction space with sharp and with rounded vane tips."""
     pytest.importorskip("gmsh")
