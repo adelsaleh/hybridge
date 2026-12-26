@@ -1150,21 +1150,28 @@ Execution protocol (approved 2026-09-29):
 
 ### Boundary Geometry Metadata
 
-- [ ] `DGMesh` stores an optional `CurvedGeometry`: for each curved edge, a boundary curve and its parameter interval. The straight-sided mesh stays the default. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages A and B (2026-12-26).
-  Current workaround: none; every curved wall is a polygon with gap `h²/8R`, which limits the error to `O(h²)` for every degree. Acceptance: wall points on the circle, area and perimeter of the disk exact to rounding, and unchanged results on meshes without geometry.
-- [ ] Curve identifiers and evaluation: exact circle and ellipse arcs, polynomial edges of degree `q` for other curves, and projection of points onto a curve. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages A, F and I (2026-12-26).
-  Current workaround: `polygon_from_geo` samples CAD curves into polygons. Acceptance: geometric error `O(h^(q+1))` for polynomial edges; vane walls and fillets of `gmsh_vane_anode_mesh` exact.
-- [ ] Geometry in the Gmsh builders and the mesh cache. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages B and F (2026-12-26).
-  Current workaround: `curvature_points` of `gmsh_vane_anode_mesh` refines the walls, which lowers the constant and not the order. Acceptance: `curved=True` in the disk, annulus, vane-anode, smooth-star and `.geo` builders; cache files written before the change still load.
-- [ ] Curved boundary and mesh lines in plots, and point location on curved elements. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stage F (2026-12-26).
-  Current workaround: none; plots draw chords. Acceptance: plots of a coarse disk show the circle, and raster sampling finds the element of every point of the disk.
+- [x] `DGMesh` stores an optional `CurvedGeometry`: for each curved edge, a boundary curve and its parameter interval. The straight-sided mesh stays the default. [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages A and B (2026-12-26).
+  Checked by `tests/test_curved_geometry.py` and `tests/test_curved_spaces.py`: wall points on the circle, area and perimeter of the disk exact to rounding, unchanged results without geometry.
+- [x] Curves: exact circle and ellipse arcs, polynomial edges of degree `q` for polar and CAD curves. [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages A and F (2026-12-26).
+  Checked by `tests/test_curved_boundaries.py`: geometric error `O(h^(q+1))`; vane walls and fillets of `gmsh_vane_anode_mesh` exact.
+- [x] Geometry in the Gmsh builders and the mesh cache: `curved=True` in the disk, annulus, vane-anode, smooth-star and `.geo` builders. [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages B and F (2026-12-26).
+  Cache files written before the change still load.
+- [x] Curved boundary and mesh lines in plots, and point location on curved elements. [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stage F (2026-12-26).
 
 ### Curvilinear Geometry And Adaptivity
 
-- [ ] HDG on curved elements: polynomials on the reference triangle, Piola map for the flux, geometry passed to the kernels as coefficients at the quadrature points. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages C to E on the host, G on devices, H for continuous Galerkin Poisson (2026-12-26).
-  Current workaround: none. Acceptance: rates `p+1` for `u` and `q` on the disk and the annulus with data given on the true wall, `p+2` after postprocessing, zero normal flux of a rigid rotation on the wall, and an error, never an affine result, from every solver, norm or plot that does not support curved meshes.
+- [x] HDG on curved elements, host (NumPy and Numba): polynomials on the reference triangle, Piola map for the flux, geometry passed to the kernels as coefficients at the quadrature points. [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stages C to E (2026-12-26).
+  Rates on the disk with data on the true wall, `p = 1..6`: `p+1` for `u` and `q`, `p+2` for the postprocessed `u`; a rigid rotation has no flux through the wall.
+- [ ] HDG on curved elements, devices: CuPy mirrors, raw-CUDA assembly and reconstruction, device error norms. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stage G (2026-12-26).
+  Current workaround: `assembly_backend="numba"`; every device path raises on curved meshes. Acceptance: agreement with Numba to 1e-11 and unchanged throughput on affine elements.
+- [ ] Continuous Galerkin Poisson on curved elements. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stage H (2026-12-26).
+  Current workaround: HDG Poisson; `ContinuousLagrangeSpace` raises on curved meshes. Acceptance: rate `k+1` on the disk and agreement with HDG.
+- [ ] Guiding-center operations on curved elements: `DensityPositivityProjector`, the HDG Gram matrices, `compatible_flux_field` and the diagnostics of `diagnostics/guiding_center.py`, `band_modes.py` and `band_profiles.py`. Needed by the magnetron and closed-wall runs of `guiding-center-cg-hdg` (2026-12-26).
+  Current workaround: none; all raise on curved meshes. Acceptance: exact mass balance of the projection and agreement of each diagnostic with quadrature on the disk.
+- [ ] Compact tables for curved elements: one curved element makes the coefficient tables of the whole mesh pointwise. Needed by `solvers/diffusion_curved.py` and `transport/curved.py` (2026-12-26).
+  Current workaround: accept the cost. On 21,600 elements with 360 curved, reconstruction of Poisson takes 2.7 to 4.3 times the affine kernel for `p = 2..6`, trace assembly 0.5 to 1.9 times. Acceptance: affine elements at the speed of the affine kernels.
 - [ ] Adaptivity on the same geometry, so that remeshing keeps curved boundaries instead of the chords of the previous mesh. Needed by the [curvilinear-element plan](docs/development/plans/curvilinear_elements.md), stage I (2026-12-26).
-  Current workaround: `remesh_smooth_star_from_indicator` remeshes a fixed polygon. Acceptance: new boundary vertices lie on the stored curves, and curve identifiers survive remeshing.
+  Current workaround: `remesh_smooth_star_from_indicator` remeshes a fixed polygon and raises on curved meshes. Acceptance: new boundary vertices lie on the stored curves, and curve identifiers survive remeshing.
 
 - [ ] If conflict-averaged upwind proves insufficient for recovered-flux Euler
   transport, investigate narrowly targeted additional stabilization using saved

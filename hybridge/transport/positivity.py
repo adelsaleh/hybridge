@@ -36,6 +36,7 @@ from time import perf_counter
 
 import numpy as np
 
+from hybridge.core.mesh import require_affine
 from hybridge.core.space import DGField, DGSpace
 from hybridge.runtime.optional import njit, prange
 from hybridge.runtime.precision import REAL_DTYPE
@@ -684,6 +685,7 @@ class DensityPositivityProjector:
         """
         if backend not in {"host", "device"}:
             raise ValueError("backend must be 'host' or 'device'")
+        require_affine(space.mesh, "DensityPositivityProjector")
         for value in (mean_tolerance, detection_tolerance, negligible_tolerance):
             if not np.isfinite(value) or value < 0:
                 raise ValueError("tolerances must be finite and nonnegative")

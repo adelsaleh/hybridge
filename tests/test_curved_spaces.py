@@ -217,9 +217,13 @@ def test_flat_corners_are_split():
 
 def test_unsupported_operations_raise_on_curved_meshes():
     from hybridge.core.conforming import ContinuousLagrangeSpace
+    from hybridge.core.adaptivity import SmoothStarGeometry, remesh_smooth_star_from_indicator
     from hybridge.hdg.gram import assemble_hdg_gram
+    from hybridge.mixed.numba import assemble_projected_diffusion_trace_system_eliminated_numba
     from hybridge.solvers.cg_poisson import CGPoissonSolver
+    from hybridge.transport.positivity import DensityPositivityProjector
     from hybridge.transport.residual import HDGTraceWorkspace
+    from hybridge.transport.tuning_sample import sample_space
 
     space = DGSpace(_disk(2), 2, basis_type="dub_orth")
     calls = [
@@ -227,6 +231,12 @@ def test_unsupported_operations_raise_on_curved_meshes():
         lambda: assemble_hdg_gram(space),
         lambda: CGPoissonSolver(space),
         lambda: HDGTraceWorkspace(space, backend="device"),
+        lambda: DensityPositivityProjector(space),
+        lambda: sample_space(space),
+        lambda: remesh_smooth_star_from_indicator(
+            space, space.zeros(), geometry=SmoothStarGeometry(), hmin=0.1, hmax=0.2),
+        lambda: assemble_projected_diffusion_trace_system_eliminated_numba(
+            space.zeros(), space.zeros(), 0.0, 1.0, space, trace_space=space.trace_space("legendre-modal")),
     ]
     for call in calls:
         with pytest.raises(NotImplementedError, match="curved elements"):

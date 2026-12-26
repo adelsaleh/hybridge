@@ -81,10 +81,25 @@ is checked by `tests/test_backend_capabilities.py`.
 
 ## Curved Elements
 
-A mesh built with curved edges (`curved=True` in `gmsh_disc_mesh` and
-`gmsh_annulus_mesh`, or `follow_curves`) is accepted by the rows marked `yes`.
-Every other row raises `NotImplementedError` and names the operation. Three
-restrictions hold on such meshes:
+A mesh has curved edges if it is built with `curved=True` or by
+`follow_curves(mesh, curves)`:
+
+- `gmsh_disc_mesh`, `gmsh_annulus_mesh` and `gmsh_vane_anode_mesh` follow
+  their circular walls, interfaces and fillets exactly;
+- `gmsh_smooth_star_mesh` and `gmsh_geo_mesh` (CAD boundaries) use polynomial
+  edges of degree `curve_degree` (default 4), with geometric error
+  `O(h^(curve_degree+1))`.
+
+A mesh is rejected with an error when an element map is not invertible, for
+example where the mesh is coarser than a sharp feature of the wall.
+
+Such a mesh is accepted by the rows marked `yes`. Every other row raises
+`NotImplementedError` and names the operation. Projection, norms, errors,
+transfer between meshes, point evaluation, raster images and mesh overlays
+support curved elements on the host. Continuous Galerkin Poisson, the HDG Gram
+matrices, the positivity projection, the guiding-center diagnostics, adaptivity
+and all device arrays do not yet, and raise. Three restrictions hold for the
+supported solves:
 
 - diffusion-reaction solves need `boundary_mode="eliminate"` and a production
   trace basis;

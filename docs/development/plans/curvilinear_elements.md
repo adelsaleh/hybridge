@@ -162,6 +162,57 @@ and cannot show it.
 Open points settled by measurement: the rate `p+2` of `u*` on curved elements, the default volume
 rule on curved meshes (degree `2p` or `2p+2`), and the cost of the pointwise coefficient paths.
 
+## Results of the host stages
+
+Stages A to F were finished on 2026-12-26. Stages G to I start after the review of these results.
+
+**Rates.** Poisson on the unit disk, `u = cos(π r²/2)`, wall value 0, public solver with
+`assembly_backend="numba"`; errors in `L2(Ω)` with at least `2p+2` points per direction. Columns:
+errors on the finest curved mesh, last rates on curved and on straight-sided meshes.
+
+| `p` | elements | `u` | `q` | `u*` | rates curved `u`, `q`, `u*` | rates straight `u`, `q`, `u*` |
+|---|---|---|---|---|---|---|
+| 1 | 3456 | 9.30e-4 | 1.64e-3 | 1.10e-5 | 1.97, 2.00, 3.07 | 1.99, 1.99, 2.01 |
+| 2 | 3456 | 2.33e-5 | 4.02e-5 | 1.67e-7 | 3.01, 3.00, 4.01 | 2.00, 1.50, 2.00 |
+| 3 | 3456 | 2.84e-7 | 4.73e-7 | 1.66e-9 | 4.05, 4.02, 5.02 | 2.01, 1.50, 2.01 |
+| 4 | 1536 | 1.58e-8 | 2.94e-8 | 1.28e-10 | 4.95, 4.96, 5.97 | 2.01, 1.49, 2.01 |
+| 5 | 1536 | 4.17e-10 | 7.61e-10 | 2.84e-12 | 6.01, 6.01, 7.00 | 2.01, 1.49, 2.01 |
+| 6 | 864 | 5.28e-11 | 9.37e-11 | 4.42e-13 | 7.15, 7.10, 8.05 | 2.01, 1.49, 2.01 |
+
+Steady transport by a rigid rotation with closed wall gives last rates 2.02, 3.10, 4.33, 5.43, 6.49
+and 7.41 for `p = 1..6`; straight-sided meshes stay between 1.47 and 1.51. The flux through the
+wall is below 1e-13 on curved meshes and above 1e-2 on the polygon.
+
+**Time.** 21,600 elements, 360 of them curved, 16 threads, milliseconds as affine kernel / curved
+path.
+
+| Operation | `p = 2` | `p = 4` | `p = 6` |
+|---|---|---|---|
+| Poisson trace assembly | 24 / 11 | 67 / 99 | 172 / 335 |
+| Poisson reconstruction | 4 / 17 | 23 / 97 | 114 / 307 |
+| transport trace assembly | 31.5 / 22.3 | 78.2 / 83.0 | 134.8 / 156.6 |
+| transport reconstruction | 4.7 / 14.7 | 23.8 / 35.3 | 94.3 / 96.9 |
+
+The curved Poisson path also prepares its coefficients in 22 to 39 ms.
+
+**Memory.** On 86,400 elements with 720 curved, the geometry takes 1.9 MB beside 34 MB of mesh
+arrays. The pointwise diffusion tensor of the whole mesh takes 44 MB for `p = 4` and 91 MB for
+`p = 6`.
+
+**Differences from the plan.**
+
+- The cache of straight-sided meshes keeps its version. Cache files of curved CAD meshes hold two
+  extra arrays.
+- `BACKEND_CAPABILITIES` got its column for curved elements in stage D.
+- Flux recovery supports `RT_projection` only; `l2_closest` would measure distance on the parent
+  triangles and raises.
+- A corner between two wall edges that meet at a flat angle is split by exchanging an edge with the
+  neighbour. Where this is impossible the mesh is rejected; the ITER wall needs `h <= 0.4`.
+
+**Open points, settled.** `u*` converges at rate `p+2`, and the default volume rule is sufficient for
+all rates above. The pointwise tables cost up to a factor 4.3 in reconstruction, so compact tables
+are listed in `TODO.md`.
+
 ## References
 
 - Gordon, Hall, *Transfinite element methods: blending-function interpolation over arbitrary

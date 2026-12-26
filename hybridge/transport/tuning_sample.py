@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from hybridge.core.mesh import DGMesh
+from hybridge.core.mesh import DGMesh, require_affine
 from hybridge.core.space import DGSpace
 
 
@@ -23,6 +23,7 @@ def sample_space(space, *, limit=2048):
     if int(limit) < 1:
         raise ValueError("transport tuning sample limit must be positive")
     mesh = space.mesh
+    require_affine(mesh, "the transport tuning sample")
     indices = np.arange(min(mesh.num_tri, int(limit)), dtype=np.int64)
     vertices, triangles = np.unique(mesh.triangles[indices], return_inverse=True)
     sample_mesh = DGMesh(mesh.node_coords[vertices], triangles.reshape(-1, 3))

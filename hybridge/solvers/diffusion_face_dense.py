@@ -26,6 +26,7 @@ from hybridge.mixed.face_dense import (
     eliminate_dirichlet_faces,
     make_penalty_system,
 )
+from hybridge.core.mesh import require_affine
 from hybridge.core.space import DGField, DGSpace, VectorDGField
 from hybridge.mixed.local_numpy import (
     diffusion_element_boundary_mats,
@@ -74,6 +75,7 @@ class DiffusionFaceDenseDirectResult:
 def _normalize_stabilization(stabilization, space: DGSpace) -> np.ndarray:
     """Return element-face stabilization values with shape ``(NE, 3)``."""
 
+    require_affine(space.mesh, "the face-dense diffusion operator")
     num_elements = space.mesh.num_tri
     if np.isscalar(stabilization):
         return np.full((num_elements, 3), float(stabilization), dtype=np.float64)

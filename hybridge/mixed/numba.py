@@ -25,6 +25,7 @@ from hybridge.mixed.numba_kernels import (
     reconstruct_projected_diffusion_local_unknowns_kernel,
     reconstruct_projected_tensor_diffusion_local_unknowns_kernel,
 )
+from hybridge.core.mesh import require_affine
 from hybridge.core.space import DGField, DGSpace, DGTraceSpace
 from hybridge.hdg.trace_maps import _trace_ref
 from hybridge.hdg.trace_maps import (
@@ -175,8 +176,13 @@ def _reference_diffusion_derivative_matrices(space: DGSpace) -> tuple[np.ndarray
 
 
 def _normalize_diffusion_stabilization(stabilization, space: DGSpace) -> np.ndarray:
-    """Return diffusion stabilization values with shape ``(num_elements, 3)``."""
+    """Return diffusion stabilization values with shape ``(num_elements, 3)``.
+
+    Every kernel of this module takes them, so curved meshes are rejected here;
+    ``solvers.diffusion_curved`` handles those.
+    """
     mesh = space.mesh
+    require_affine(mesh, "the Numba diffusion kernels")
     if np.isscalar(stabilization):
         return np.full((mesh.num_tri, 3), float(stabilization), dtype=np.float64)
     tau = np.asarray(stabilization, dtype=np.float64)

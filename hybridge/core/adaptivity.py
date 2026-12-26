@@ -13,7 +13,7 @@ import time
 import numpy as np
 from scipy.spatial import cKDTree
 
-from hybridge.core.mesh import DGMesh, gmsh_smooth_star_mesh_with_background_sizes
+from hybridge.core.mesh import DGMesh, gmsh_smooth_star_mesh_with_background_sizes, require_affine
 from hybridge.core.space import DGField, DGSpace
 from hybridge.core.projection import project_quadrature_values
 from hybridge.runtime.logging import logv, timed_section
@@ -282,6 +282,7 @@ def remesh_smooth_star_from_indicator(
         Dictionary returned by :func:`structured_size_field_from_indicator`,
         augmented with total elapsed remeshing time.
     """
+    require_affine(space.mesh, "remesh_smooth_star_from_indicator")
     total_start = time.perf_counter()
     origin, spacing, background_values, info = structured_size_field_from_indicator(
         space,
