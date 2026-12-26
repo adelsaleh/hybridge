@@ -240,7 +240,7 @@ def test_invalid_curved_edges_are_rejected():
     with pytest.raises(ValueError, match="not joined"):
         disk = DGMesh(*disk_arrays(2))
         CurvedGeometry(disk, CurvedEdges([circle], [[7, 9]], [0], [[0.0, np.pi / 3.0]]))
-    with pytest.raises(ValueError, match="crosses the element"):
+    with pytest.raises(ValueError, match="crosses another edge"):
         thin = np.array([[np.cos(0.5), -np.sin(0.5)], [np.cos(0.5), np.sin(0.5)], [0.95, 0.0]])
         CurvedGeometry(DGMesh(thin, [[0, 1, 2]]), CurvedEdges([circle], [[0, 1]], [0], [[-0.5, 0.5]]))
     with pytest.raises(ValueError, match="less than half"):

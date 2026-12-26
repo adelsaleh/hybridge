@@ -138,6 +138,8 @@ class CurvedGeometry:
         maps (:class:`hybridge.core.mesh.DGMesh`).
     curved_edges
         Its curved edges. Their end vertices must lie on the curves.
+    check
+        Reject elements whose map is not invertible.
 
     Attributes
     ----------
@@ -153,7 +155,7 @@ class CurvedGeometry:
         ``mesh.edges``.
     """
 
-    def __init__(self, mesh, curved_edges: CurvedEdges) -> None:
+    def __init__(self, mesh, curved_edges: CurvedEdges, *, check: bool = True) -> None:
         """Resolve the curved edges on ``mesh`` and check the element maps."""
         self.curved_edges = curved_edges
         nodes = np.asarray(mesh.node_coords, dtype=np.float64)
@@ -164,6 +166,7 @@ class CurvedGeometry:
         parameters = np.where(reverse[:, None], curved_edges.parameters[:, ::-1], curved_edges.parameters)
         self._frames = np.zeros((self.edge_ids.size, 2, 2))
         self._half_angles = np.zeros(self.edge_ids.size)
+        polynomials = []
         ends = nodes[np.asarray(mesh.edges)[self.edge_ids]]
         for index, curve in enumerate(curved_edges.curves):
             rows = np.flatnonzero(curved_edges.curve_ids == index)
@@ -175,6 +178,11 @@ class CurvedGeometry:
                     f"end vertices of curved edges are up to {np.max(distance):.3e} away from {curve}; "
                     "move them onto the curve first")
             self._frames[rows], self._half_angles[rows] = curve.edge_blend(parameters[rows])
+            polynomials.append((rows, curve.edge_polynomials(parameters[rows])))
+        width = max((values.shape[2] for _, values in polynomials), default=0)
+        self._coefficients = np.zeros((self.edge_ids.size, 2, width))
+        for rows, values in polynomials:
+            self._coefficients[rows, :, :values.shape[2]] = values
         self._starts = np.ascontiguousarray(ends[:, 0])
         self._stops = np.ascontiguousarray(ends[:, 1])
 
@@ -187,7 +195,8 @@ class CurvedGeometry:
         self._matrices = np.ascontiguousarray(mesh.aff_mats[self.elements], dtype=np.float64)
         self._vectors = np.ascontiguousarray(mesh.aff_vecs[self.elements], dtype=np.float64)
         self._parent_normals = np.ascontiguousarray(mesh.normals[self.elements], dtype=np.float64)
-        self._check_jacobians()
+        if check:
+            self._check_jacobians()
 
     @staticmethod
     def _find_edges(mesh, curved_edges) -> tuple[np.ndarray, np.ndarray]:
@@ -212,12 +221,11 @@ class CurvedGeometry:
         ratio = np.min(self.jacobian_ratio(_reference_lattice(_VALIDITY_LATTICE)), axis=1)
         worst = int(np.argmin(ratio))
         if ratio[worst] <= _SMALLEST_JACOBIAN_RATIO:
-            shared = int(np.count_nonzero(self.face_edges[worst] >= 0))
-            reason = ("two of its edges lie on curved boundaries and meet at a flat angle"
-                      if shared > 1 else "its curved edge crosses the element")
+            x, y = self._vectors[worst] - (self._matrices[worst, :, 0] + self._matrices[worst, :, 1]) / 3.0
             raise ValueError(
-                f"the map of curved element {int(self.elements[worst])} is not invertible "
-                f"(smallest Jacobian ratio {ratio[worst]:.3e}): {reason}; refine the mesh near the boundary")
+                f"the map of curved element {int(self.elements[worst])} near ({x:.4g}, {y:.4g}) is not invertible "
+                f"(smallest Jacobian ratio {ratio[worst]:.3e}): a curved edge crosses another edge, or two "
+                "boundary edges meet at a flat angle; refine the mesh near the boundary")
 
     def evaluate(self, reference_points) -> tuple[np.ndarray, np.ndarray]:
         """Return the mapped points ``(n, nq, 2)`` and ``dF/dxi`` ``(n, nq, 2, 2)``.
@@ -231,8 +239,55 @@ class CurvedGeometry:
         jacobians = np.empty((self.elements.size, points.shape[0], 2, 2))
         curved_kernels.evaluate_curved_elements(
             points, self._matrices, self._vectors, self.face_edges, self.face_forward,
-            self._frames, self._half_angles, mapped, jacobians)
+            self._frames, self._half_angles, self._coefficients, mapped, jacobians)
         return mapped, jacobians
+
+    def invert(self, points, rows) -> np.ndarray:
+        """Return the reference coordinates of ``points`` ``(n, 2)`` in the curved elements ``rows``."""
+        points = np.ascontiguousarray(points, dtype=np.float64)
+        rows = np.ascontiguousarray(rows, dtype=np.int64)
+        reference = np.empty_like(points)
+        converged = np.empty(points.shape[0], dtype=np.bool_)
+        curved_kernels.invert_curved_elements(
+            points, rows, self._matrices, self._vectors, self.face_edges, self.face_forward,
+            self._frames, self._half_angles, self._coefficients, reference, converged)
+        if not np.all(converged):
+            worst = int(np.argmin(converged))
+            raise ValueError(f"point {tuple(points[worst])} is too far from curved element "
+                             f"{int(self.elements[rows[worst]])} to be mapped to its reference triangle")
+        return reference
+
+    def locate(self, points, owners, *, tolerance: float = 1.0e-10) -> np.ndarray:
+        """Correct the elements found for ``points`` on the straight parent triangles.
+
+        ``owners`` holds the element whose parent triangle contains each point,
+        -1 if there is none. Points owned by an affine element keep it, because
+        the curved elements only exchange area across their curved edges. The
+        others get the curved element that contains them, or -1.
+        """
+        points = np.ascontiguousarray(points, dtype=np.float64)
+        owners = np.array(owners, copy=True)
+        open_points = np.flatnonzero((owners < 0) | (self.element_slot[owners] >= 0))
+        if open_points.size == 0 or self.elements.size == 0:
+            return owners
+        lower, upper = self._bounding_boxes()
+        rows = np.empty(open_points.size, dtype=np.int64)
+        curved_kernels.locate_in_curved_elements(
+            points[open_points], lower, upper, self._matrices, self._vectors, self.face_edges, self.face_forward,
+            self._frames, self._half_angles, self._coefficients, float(tolerance), rows)
+        owners[open_points] = np.where(rows >= 0, self.elements[rows], -1)
+        return owners
+
+    def _bounding_boxes(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return corners ``(n, 2)`` of boxes around the curved elements.
+
+        The boxes of 17 points per edge are enlarged by a tenth of their size,
+        more than an edge can deviate from the polygon through these points.
+        """
+        points = self.face_points(np.linspace(-1.0, 1.0, 17)).reshape(self.elements.size, -1, 2)
+        lower, upper = points.min(axis=1), points.max(axis=1)
+        margin = 0.1 * np.max(upper - lower, axis=1, keepdims=True)
+        return np.ascontiguousarray(lower - margin), np.ascontiguousarray(upper + margin)
 
     def map_points(self, reference_points) -> np.ndarray:
         """Return the images of reference points in every curved element."""
@@ -262,7 +317,7 @@ class CurvedGeometry:
         points = np.empty((self.edge_ids.size, t.size, 2))
         tangents = np.empty_like(points)
         curved_kernels.evaluate_curved_edges(
-            t, self._starts, self._stops, self._frames, self._half_angles, points, tangents)
+            t, self._starts, self._stops, self._frames, self._half_angles, self._coefficients, points, tangents)
         return points, tangents
 
     def edge_scale(self, t) -> np.ndarray:

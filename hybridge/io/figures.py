@@ -120,13 +120,11 @@ def add_matplotlib_mesh(ax, mesh, *, color="black", linewidth=0.65, alpha=0.55, 
     crossing it without a vertex inside. Coordinates and connectivity are
     never modified; callers set axes limits and equal aspect themselves.
     Return Matplotlib's line artists, or an empty list for an empty crop.
+    Curved edges of a DGMesh are drawn as curves.
     """
     import numpy as np
     import matplotlib.tri as mtri
 
-    from hybridge.core.mesh import require_affine
-
-    require_affine(mesh, "the mesh overlay")
     nodes = np.asarray(mesh.node_coords)
     triangles = np.asarray(mesh.triangles)
     if nodes.ndim != 2 or nodes.shape[1] != 2 or not np.isfinite(nodes).all():
@@ -136,16 +134,32 @@ def add_matplotlib_mesh(ax, mesh, *, color="black", linewidth=0.65, alpha=0.55, 
         raise ValueError("triangles must contain integer (E, 3) connectivity")
     if triangles.size and (triangles.min() < 0 or triangles.max() >= len(nodes)):
         raise ValueError("triangle index outside node_coords")
+    curved = getattr(mesh, "geometry", None) is not None
     if bounds is not None:
         bounds = np.asarray(bounds, dtype=float)
         if (bounds.shape != (4,) or not np.isfinite(bounds).all()
                 or bounds[0] >= bounds[1] or bounds[2] >= bounds[3]):
             raise ValueError("bounds must be finite (xmin, xmax, ymin, ymax) with positive extents")
-        vertices = nodes[triangles]
+        vertices = mesh.edge_lines() if curved else nodes[triangles]
         lower, upper = vertices.min(axis=1), vertices.max(axis=1)
         keep = ((upper[:, 0] >= bounds[0]) & (lower[:, 0] <= bounds[1])
                 & (upper[:, 1] >= bounds[2]) & (lower[:, 1] <= bounds[3]))
-        triangles = triangles[keep]
+        if curved:
+            lines = vertices[keep]
+        else:
+            triangles = triangles[keep]
+    elif curved:
+        lines = mesh.edge_lines()
+    if curved:
+        from matplotlib.collections import LineCollection
+
+        if not len(lines):
+            return []
+        artist = LineCollection(lines, colors=color, linewidths=linewidth, alpha=alpha)
+        ax.add_collection(artist)
+        if bounds is None:
+            ax.autoscale_view()
+        return [artist]
     if not len(triangles):
         return []
     coarse = mtri.Triangulation(nodes[:, 0], nodes[:, 1], triangles)

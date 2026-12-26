@@ -437,11 +437,16 @@ def refined_sample_polydata(
 
 
 def coarse_mesh_polydata(mesh: DGMesh):
-    """Build a wireframe-ready :class:`pyvista.PolyData` from a :class:`DGMesh`."""
-    from hybridge.core.mesh import require_affine
+    """Build a wireframe-ready :class:`pyvista.PolyData` from a :class:`DGMesh`.
 
-    require_affine(mesh, "the wireframe mesh")
+    A mesh with curved elements gives the lines of its edges instead of cells.
+    """
     pv = _require_pyvista()
+    if mesh.is_curved:
+        lines = mesh.edge_lines()
+        points = np.zeros((2 * lines.shape[0], 3), dtype=np.float64)
+        points[:, :2] = lines.reshape(-1, 2)
+        return pv.PolyData(points, lines=np.insert(np.arange(points.shape[0]).reshape(-1, 2), 0, 2, axis=1).ravel())
     points = np.zeros((mesh.node_coords.shape[0], 3), dtype=np.float64)
     points[:, :2] = mesh.node_coords
     faces = np.insert(mesh.triangles, 0, 3, axis=1).ravel()

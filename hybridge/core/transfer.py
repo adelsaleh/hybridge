@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from hybridge.core.mesh import require_affine
 
 import time
 from hybridge.runtime.precision import REAL_DTYPE
@@ -129,9 +128,9 @@ def _locate_points_in_mesh(
 
     The expensive containment and physical-to-reference mapping work is done in
     a parallel numba kernel.  A second wider candidate search is used only for
-    points missed by the first pass.
+    points missed by the first pass. On curved meshes this gives the straight
+    parent triangle, which is then corrected near the curved edges.
     """
-    require_affine(mesh, "point location")
     points = np.ascontiguousarray(np.asarray(points, dtype=np.float64))
     if points.ndim != 2 or points.shape[1] != 2:
         raise ValueError(f"points must have shape (num_points, 2); got {points.shape}")
@@ -202,6 +201,12 @@ def _locate_points_in_mesh(
         found_exhaustive = exhaustive_src >= 0
         src_all[missed_indices[found_exhaustive]] = exhaustive_src[found_exhaustive]
         xi_all[missed_indices[found_exhaustive]] = exhaustive_xi[found_exhaustive]
+
+    if mesh.geometry is not None:
+        src_all = mesh.geometry.locate(points, src_all, tolerance=float(eps))
+        inside = np.flatnonzero(src_all >= 0)
+        curved = inside[mesh.geometry.element_slot[src_all[inside]] >= 0]
+        xi_all[curved] = mesh.physical_to_reference(points[curved], src_all[curved])
 
     located_mask = src_all >= 0
     pt_idx = np.ascontiguousarray(np.nonzero(located_mask)[0].astype(np.int64))
@@ -302,6 +307,10 @@ def build_transfer_plan(
 
 def _project_values_on_target(values: np.ndarray, target: DGSpace) -> np.ndarray:
     """Project target-quadrature values into target DG coefficients."""
+    if target.mesh.is_curved:
+        from hybridge.core.projection import project_values
+
+        return project_values(target, values, target)
     rhs = (values * target.quad_data.Krf_w[None, :]) @ target.quad_data.bas_of_quads.T
     coeffs = rhs @ target.quad_data.MKrf_inv
     return np.ascontiguousarray(coeffs, dtype=np.float64)

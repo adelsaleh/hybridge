@@ -23,7 +23,8 @@ import time
 import numpy as np
 
 from hybridge.core.curved_geometry import CurvedEdges, CurvedGeometry
-from hybridge.core.curves import CircleCurve, EllipseCurve
+from hybridge.core.curves import CircleCurve, EllipseCurve, PolarCurve, PolynomialCurve
+from hybridge.core.quadrature import _legendre_gauss_lobatto
 from hybridge.runtime.threads import for_element_chunks
 
 
@@ -167,6 +168,8 @@ def _load_cached_gmsh_mesh(
         cache_path: Path,
         expected_cache_key_json: str,
         mesh_size: float,
+        *,
+        curved: bool = False,
 ) -> DGMesh:
     """Load a cached mesh from ``cache_path`` and rebuild derived connectivity.
 
@@ -174,7 +177,8 @@ def _load_cached_gmsh_mesh(
     the serialized cache key, then two ``.npy`` arrays. The streaming layout
     avoids the ZIP central-directory writes used by ``np.savez``, which can be
     fragile on some mounted project filesystems. Legacy version 1 ``np.savez``
-    files are still accepted when their stored key matches.
+    files are still accepted when their stored key matches. ``curved`` files
+    hold two more arrays, the end vertices and the points of the curved edges.
     """
     with cache_path.open("rb") as handle:
         prefix = handle.read(len(_MESH_CACHE_MAGIC))
@@ -193,6 +197,9 @@ def _load_cached_gmsh_mesh(
             node_coords = np.ascontiguousarray(cached_nodes, dtype=REAL_DTYPE)
             triangles = np.ascontiguousarray(np.load(handle, allow_pickle=False), dtype=np.int64)
             _validate_uniform_gmsh_mesh_arrays(node_coords, triangles, mesh_size)
+            if curved:
+                vertices, points = (np.load(handle, allow_pickle=False) for _ in range(2))
+                return DGMesh(node_coords, triangles, _polynomial_edges(vertices, points))
             return DGMesh.from_arrays(node_coords, triangles)
 
         handle.seek(0)
@@ -215,7 +222,8 @@ def _write_cached_gmsh_mesh(cache_path: Path, mesh: DGMesh, cache_key_json: str)
 
     The file extension remains ``.npz`` for compatibility with existing cache
     cleanup patterns, but new files are not ZIP archives. They are a streaming
-    binary container composed of a small header followed by two ``.npy`` arrays.
+    binary container composed of a small header followed by two ``.npy`` arrays,
+    and two more for the curved edges of a mesh that has them.
     """
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
@@ -227,6 +235,10 @@ def _write_cached_gmsh_mesh(cache_path: Path, mesh: DGMesh, cache_key_json: str)
             handle.write(key_bytes)
             np.save(handle, np.ascontiguousarray(mesh.node_coords, dtype=REAL_DTYPE), allow_pickle=False)
             np.save(handle, np.ascontiguousarray(mesh.triangles, dtype=np.int64), allow_pickle=False)
+            if mesh.geometry is not None:
+                curved_edges = mesh.geometry.curved_edges
+                np.save(handle, curved_edges.vertices, allow_pickle=False)
+                np.save(handle, curved_edges.curves[0].points, allow_pickle=False)
         os.replace(tmp_path, cache_path)
     finally:
         try:
@@ -644,6 +656,19 @@ class DGMesh:
             points[curved] = self.geometry.evaluate_edges(t)[0][slots[curved]]
         return points
 
+    def edge_lines(self, edge_ids: np.ndarray | None = None, *, pieces: int = 16) -> np.ndarray:
+        """Return straight pieces ``(n, 2, 2)`` that draw the selected edges, all by default.
+
+        A straight edge is one piece and a curved edge ``pieces`` of them.
+        """
+        ids = np.arange(self.num_edg) if edge_ids is None else np.asarray(edge_ids, dtype=np.int64)
+        if self.geometry is None:
+            return self.node_coords[self.edges[ids]]
+        slots = self.geometry.edge_slot[ids]
+        points = self.geometry.evaluate_edges(np.linspace(-1.0, 1.0, int(pieces) + 1))[0][slots[slots >= 0]]
+        curved = np.stack((points[:, :-1], points[:, 1:]), axis=2).reshape(-1, 2, 2)
+        return np.concatenate((self.node_coords[self.edges[ids[slots < 0]]], curved))
+
     def face_normals(self, t: np.ndarray) -> np.ndarray:
         """Return the outward unit normals ``(num_elements, 3, num_points, 2)`` on the faces.
 
@@ -660,8 +685,11 @@ class DGMesh:
         return self.map_reference_points(reference_points).reshape(-1, 2)
 
     def physical_to_reference(self, points_xy: np.ndarray, element_indices: np.ndarray) -> np.ndarray:
-        """Map physical points to reference coordinates in selected elements."""
-        require_affine(self, "DGMesh.physical_to_reference")
+        """Map physical points to reference coordinates in selected elements.
+
+        Curved elements are inverted by Newton steps and accept points in or
+        near the element.
+        """
         points = np.asarray(points_xy, dtype=REAL_DTYPE)
         elements = np.asarray(element_indices, dtype=np.int64)
         if points.ndim != 2 or points.shape[1] != 2:
@@ -670,6 +698,10 @@ class DGMesh:
             raise ValueError(f"element_indices must have shape ({points.shape[0]},); got {elements.shape}")
         delta = points - self.aff_vecs[elements]
         xi = np.einsum("Krc,Kc->Kr", self.inv_aff_mats[elements], delta, optimize=True)
+        if self.geometry is not None:
+            rows = self.geometry.element_slot[elements]
+            curved = rows >= 0
+            xi[curved] = self.geometry.invert(points[curved], rows[curved])
         return np.ascontiguousarray(xi, dtype=REAL_DTYPE)
 
 
@@ -684,7 +716,7 @@ def require_affine(mesh: DGMesh, what: str) -> None:
             f"{what} does not support curved elements; build the mesh without curved edges")
 
 
-def follow_curves(mesh: DGMesh, curves, *, interior: bool = False, tolerance: float = 1.0e-8) -> DGMesh:
+def follow_curves(mesh: DGMesh, curves, *, interior: bool = False, tolerance=1.0e-8) -> DGMesh:
     """Return ``mesh`` with the edges along ``curves`` turned into curved edges.
 
     Parameters
@@ -697,69 +729,81 @@ def follow_curves(mesh: DGMesh, curves, *, interior: bool = False, tolerance: fl
         Also follow the curves inside the mesh, not only on its boundary.
     tolerance
         Largest distance of a vertex from a curve, relative to the size of the
-        curve. These vertices are moved onto the curve.
+        curve: one number, or one per curve. These vertices are moved onto the
+        curve.
 
     Notes
     -----
-    A triangle with two edges on one smooth curve has a flat angle between
-    them and no invertible map. Its third edge is replaced by the other
-    diagonal of the quadrilateral that it forms with its neighbour.
+    A triangle with two boundary edges that meet at a flat angle has no
+    invertible map. Its third edge is replaced by the other diagonal of the
+    quadrilateral that it forms with its neighbour.
     """
     require_affine(mesh, "follow_curves")
     curves = tuple(curves)
     nodes = np.array(mesh.node_coords, copy=True)
     candidates = np.arange(nodes.shape[0]) if interior else np.unique(mesh.edges[mesh.bnd_edges_inds])
-    for curve in curves:
-        on_curve = curve.point(curve.parameter(nodes[candidates]))
-        close = np.linalg.norm(on_curve - nodes[candidates], axis=1) <= tolerance * curve.scale
-        nodes[candidates[close]] = on_curve[close]
-    moved = DGMesh(nodes, mesh.triangles)
-
-    def along(current):
-        """Find the edges of the current triangulation that run along the curves."""
-        edges = current.edges if interior else current.edges[current.bnd_edges_inds]
-        return CurvedEdges.along(curves, current.node_coords, edges)
-
-    curved_edges = along(moved)
-    triangles = _split_flat_corners(moved, curved_edges)
-    if triangles is not None:
-        moved = DGMesh(nodes, triangles)
-        curved_edges = along(moved)
+    limits = np.broadcast_to(np.asarray(tolerance, dtype=np.float64), (len(curves),))
+    on_curves = [candidates[np.linalg.norm(curve.point(curve.parameter(nodes[candidates])) - nodes[candidates], axis=1)
+                            <= limit * curve.scale] for curve, limit in zip(curves, limits)]
+    for _ in range(100):  # vertices on two curves need alternating projections
+        shift = 0.0
+        for curve, close in zip(curves, on_curves):
+            moved = curve.point(curve.parameter(nodes[close]))
+            shift = max(shift, np.max(np.abs(moved - nodes[close]), initial=0.0) / curve.scale)
+            nodes[close] = moved
+        if shift <= 8.0 * np.finfo(REAL_DTYPE).eps:
+            break
+    straight = DGMesh(nodes, mesh.triangles)
+    edges = straight.edges if interior else straight.edges[straight.bnd_edges_inds]
+    curved_edges = CurvedEdges.along(curves, nodes, edges)
     if curved_edges.size == 0:
         raise ValueError("no edge of the mesh runs along the given curves")
-    return DGMesh(nodes, moved.triangles, curved_edges)
+    return _curved_mesh(straight, curved_edges)
 
 
-def _split_flat_corners(mesh: DGMesh, curved_edges: CurvedEdges) -> np.ndarray | None:
-    """Flip the third edge of triangles with two edges on the same curve.
+def _curved_mesh(mesh: DGMesh, curved_edges: CurvedEdges) -> DGMesh:
+    """Attach curved edges to a straight mesh after removing its flat corners."""
+    return DGMesh(mesh.node_coords, _split_flat_corners(mesh, curved_edges), curved_edges)
 
-    Returns the new triangles, or ``None`` if there is no such triangle.
+
+# Smallest ratio of the Jacobian at a boundary corner of an element to that of its parent triangle.
+_FLAT_CORNER_RATIO = 0.25
+
+
+def _split_flat_corners(mesh: DGMesh, curved_edges: CurvedEdges) -> np.ndarray:
+    """Return the triangles after splitting flat corners between boundary edges.
+
+    A corner is flat if the tangents of its two edges are nearly parallel, as
+    on two edges of one smooth curve, or where an arc leaves a straight wall.
+    The third edge of the triangle is flipped, so that each boundary edge gets
+    its own triangle.
     """
-    curve_of_edge = np.full(mesh.num_edg, -1, dtype=np.int64)
-    lookup = {tuple(pair): index for index, pair in enumerate(np.sort(mesh.edges, axis=1).tolist())}
-    for pair, curve in zip(np.sort(curved_edges.vertices, axis=1).tolist(), curved_edges.curve_ids):
-        curve_of_edge[lookup[tuple(pair)]] = curve
-    face_curves = curve_of_edge[mesh.loc2glob_edge]
-    same = np.stack([(face_curves[:, f] >= 0) & (face_curves[:, f] == face_curves[:, (f + 1) % 3])
-                     for f in range(3)], axis=1)
-    flat = np.flatnonzero(np.any(same, axis=1))
-    if flat.size == 0:
-        return None
     triangles = np.array(mesh.triangles, copy=True)
+    geometry = CurvedGeometry(mesh, curved_edges, check=False)
+    vertices = np.array([[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]])
+    fixed = np.ones(mesh.num_edg, dtype=bool)
+    fixed[mesh.int_edges_inds] = False
+    fixed[geometry.edge_ids] = True
+    fixed_faces = fixed[mesh.loc2glob_edge[geometry.elements]]
+    # Vertex v lies between the faces v - 1 and v.
+    flat = (geometry.jacobian_ratio(vertices) < _FLAT_CORNER_RATIO) & fixed_faces & np.roll(fixed_faces, 1, axis=1)
     touched: set[int] = set()
-    for element in flat.tolist():
-        face = int(np.argmax(same[element]))
-        start, corner, stop = (int(triangles[element, (face + k) % 3]) for k in range(3))
-        edge = int(mesh.loc2glob_edge[element, (face + 2) % 3])
-        if edge not in mesh.edge_to_elements:
+    for row in np.flatnonzero(np.any(flat, axis=1)).tolist():
+        element, vertex = int(geometry.elements[row]), int(np.argmax(flat[row]))
+        corner, stop, start = (int(triangles[element, (vertex + k) % 3]) for k in range(3))
+        edge = int(mesh.loc2glob_edge[element, (vertex + 1) % 3])
+        if fixed[edge]:
             continue
         first, second = mesh.edge_to_elements[edge]
         neighbour = second if first == element else first
         if element in touched or neighbour in touched:
             continue
         opposite = int(np.setdiff1d(triangles[neighbour], (start, stop))[0])
-        triangles[element] = (start, corner, opposite)
-        triangles[neighbour] = (corner, stop, opposite)
+        split = np.array([(start, corner, opposite), (corner, stop, opposite)])
+        sides = mesh.node_coords[split[:, 1:]] - mesh.node_coords[split[:, :1]]
+        if np.min(np.linalg.det(sides)) <= 0.0:
+            continue
+        triangles[[element, neighbour]] = split
         touched.update((element, neighbour))
     return triangles
 
@@ -901,8 +945,62 @@ def _set_required_gmsh_number_option(gmsh, name: str, value: float | int) -> Non
         )
 
 
-def _gmsh_model_to_mesh(gmsh, *, write_path: str | None = None) -> DGMesh:
-    """Extract first-order triangular cells from the active Gmsh model."""
+def _gmsh_curved_edges(gmsh, sorted_tags, mesh: DGMesh, degree: int) -> CurvedEdges:
+    """Sample the CAD curves of the active Gmsh model on the edges of ``mesh``.
+
+    Every edge on a curve that is not a line becomes a polynomial of the given
+    degree through the points of the CAD curve at the Gauss-Lobatto points of
+    the edge. ``sorted_tags`` are the Gmsh node tags in the order of the vertices.
+    """
+    nodes = _legendre_gauss_lobatto(degree + 1)[0]
+    base = mesh.node_coords.shape[0]
+    used = np.sort(mesh.edges, axis=1) @ np.array([base, 1])
+    all_ends, all_points = [], []
+    for _, tag in gmsh.model.getEntities(1):
+        if gmsh.model.getType(1, tag) == "Line":
+            continue
+        _, _, element_nodes = gmsh.model.mesh.getElements(1, tag)
+        if not element_nodes:
+            continue
+        ends = np.asarray(element_nodes[0], dtype=np.int64).reshape(-1, 2)
+        tags, _, parameters = gmsh.model.mesh.getNodes(1, tag, includeBoundary=True, returnParametricCoord=True)
+        order = np.argsort(tags, kind="stable")
+        pairs = np.asarray(parameters)[order][np.searchsorted(np.asarray(tags)[order], ends)]
+        low, high = (float(bound[0]) for bound in gmsh.model.getParametrizationBounds(1, tag))
+        limits = {abs(point) for _, point in gmsh.model.getBoundary([(1, tag)], combined=False)}
+        if len(limits) < 2:  # closed curve: one edge may pass its start
+            turn = pairs[:, 1] - pairs[:, 0]
+            pairs[:, 1] -= (high - low) * np.round(turn / (high - low))
+        samples = 0.5 * ((1.0 - nodes) * pairs[:, :1] + (1.0 + nodes) * pairs[:, 1:])
+        if len(limits) < 2:
+            samples = low + np.remainder(samples - low, high - low)
+        points = np.asarray(gmsh.model.getValue(1, tag, np.clip(samples, low, high).ravel()))
+        points = points.reshape(ends.shape[0], degree + 1, 3)[:, :, :2]
+        ends = np.searchsorted(sorted_tags, ends)
+        vertices = mesh.node_coords[ends]
+        gap = float(np.max(np.abs(points[:, [0, -1]] - vertices)))
+        if gap > 1.0e-6 * float(np.ptp(mesh.node_coords)):
+            raise RuntimeError(f"the vertices of CAD curve {tag} are up to {gap:.3e} away from the curve")
+        points[:, [0, -1]] = vertices
+        in_mesh = np.isin(np.sort(ends, axis=1) @ np.array([base, 1]), used)
+        all_ends.append(ends[in_mesh])
+        all_points.append(points[in_mesh])
+    if not all_ends or sum(map(len, all_ends)) == 0:
+        raise ValueError("the geometry has no curved edge; build the mesh without curved=True")
+    return _polynomial_edges(np.concatenate(all_ends), np.concatenate(all_points))
+
+
+def _polynomial_edges(vertices: np.ndarray, points: np.ndarray) -> CurvedEdges:
+    """Return curved edges given by their Gauss-Lobatto points."""
+    curve = PolynomialCurve(points)
+    return CurvedEdges((curve,), vertices, np.zeros(vertices.shape[0], dtype=np.int64), curve.parameters)
+
+
+def _gmsh_model_to_mesh(gmsh, *, write_path: str | None = None, curve_degree: int | None = None) -> DGMesh:
+    """Extract first-order triangular cells from the active Gmsh model.
+
+    With ``curve_degree`` the edges on CAD curves become polynomials of that degree.
+    """
     if write_path is not None:
         gmsh.write(str(write_path))
 
@@ -923,7 +1021,10 @@ def _gmsh_model_to_mesh(gmsh, *, write_path: str | None = None) -> DGMesh:
         dtype=np.int64,
         count=tri_tags.size,
     ).reshape(-1, 3)
-    return DGMesh(coords, triangles)
+    mesh = DGMesh(coords, triangles)
+    if curve_degree is None:
+        return mesh
+    return _curved_mesh(mesh, _gmsh_curved_edges(gmsh, sorted_tags, mesh, curve_degree))
 
 
 def _generate_gmsh_mesh(
@@ -940,6 +1041,7 @@ def _generate_gmsh_mesh(
         cache_key_data=None,
         num_threads: int | None = None,
         log_cache: bool = True,
+        curve_degree: int | None = None,
 ) -> DGMesh:
     """Generate a Gmsh model and return it as a :class:`DGMesh`.
 
@@ -981,8 +1083,14 @@ def _generate_gmsh_mesh(
         installed Gmsh version supports them.
     log_cache
         Whether to print cache-hit, cache-miss, and generation messages.
+    curve_degree
+        Replace the edges on CAD curves by polynomials of this degree. The
+        default keeps straight edges, with unchanged cache keys.
     """
     mesh_size = float(mesh_size)
+    if curve_degree is not None:
+        curve_degree = int(curve_degree)
+        cache_key_data = {**(cache_key_data or {}), "curve_degree": curve_degree}
     if mesh_size <= 0.0:
         raise ValueError("mesh_size must be positive")
     if num_threads is not None and int(num_threads) <= 0:
@@ -1001,7 +1109,8 @@ def _generate_gmsh_mesh(
         for index, cache_path in enumerate(cache_paths):
             if cache_path.exists():
                 try:
-                    mesh = _load_cached_gmsh_mesh(cache_path, cache_key_json, mesh_size)
+                    mesh = _load_cached_gmsh_mesh(cache_path, cache_key_json, mesh_size,
+                                                  curved=curve_degree is not None)
                 except Exception as exc:
                     _mesh_cache_log(
                         f"mesh cache read failed for {model_name!r} at {cache_path}: {exc}; regenerating",
@@ -1069,7 +1178,7 @@ def _generate_gmsh_mesh(
             surface_tags = list(surface_tag) if isinstance(surface_tag, (list, tuple)) else [surface_tag]
             gmsh.model.addPhysicalGroup(2, surface_tags, tag=1, name=model_name)
         gmsh.model.mesh.generate(2)
-        mesh = _gmsh_model_to_mesh(gmsh, write_path=write_path)
+        mesh = _gmsh_model_to_mesh(gmsh, write_path=write_path, curve_degree=curve_degree)
         _validate_uniform_gmsh_mesh_arrays(mesh.node_coords, mesh.triangles, mesh_size)
         _mesh_cache_log(
             f"generated Gmsh mesh for {model_name!r} "
@@ -1379,6 +1488,7 @@ def gmsh_vane_anode_mesh(
         curvature_points: int | None = None,
         anode_mesh_size: float | None = None,
         anode_grading: float = 0.3,
+        curved: bool = False,
         verbosity: int = 0,
         algorithm: int | None = None,
         write_path: str | None = None,
@@ -1422,6 +1532,10 @@ def gmsh_vane_anode_mesh(
     ``anode_mesh_size``: size on every anode wall (vane sides and tips, slot back walls), growing by
     ``anode_grading`` per unit distance (Gmsh Distance field on those curves), e.g. for the outflow
     layers of thickness ~D/|u.n| where the charge reaches an absorbing anode.
+
+    ``curved=True``: the elements at the cathode, the vane tips, the fillets and the slot back walls
+    follow their circles exactly, so the walls need no refinement for their shape. The triangulation
+    is the same up to the split of triangles with two edges on one wall.
     """
     rc, ra, rb = float(cathode_radius), float(anode_radius), float(back_radius)
     count, fraction = int(vanes), float(vane_fraction)
@@ -1540,12 +1654,18 @@ def gmsh_vane_anode_mesh(
         key["curvature_points"] = int(curvature_points)
     if anode_mesh_size is not None:
         key["anode_mesh_size"], key["anode_grading"] = float(anode_mesh_size), float(anode_grading)
-    return _generate_gmsh_mesh(
+    mesh = _generate_gmsh_mesh(
         "vane_anode", mesh_size, build,
         verbosity=verbosity, algorithm=algorithm, write_path=write_path, cache=cache, cache_dir=cache_dir,
         cache_key_data=key,
         num_threads=num_threads, log_cache=log_cache,
     )
+    if not curved:
+        return mesh
+    walls = [CircleCurve((0.0, 0.0), radius) for radius in (rc, ra, rb)]
+    if fillet is not None:
+        walls += [CircleCurve(tuple(centre), fillet) for centre in centres]
+    return follow_curves(mesh, walls)
 
 
 def gmsh_star_mesh(
@@ -1638,11 +1758,16 @@ def _gmsh_polygon_surface(gmsh, vertices, mesh_size, *, circular_holes=(), polyg
 
 
 
-def gmsh_geo_mesh(mesh_size: float, *, path, **kwargs) -> DGMesh:
+def gmsh_geo_mesh(mesh_size: float, *, path, curved: bool = False, curve_degree: int = 4, **kwargs) -> DGMesh:
     """Mesh a .geo source through the shared cache, preserving physical labels.
 
     Explicit mesh_size overrides the source's characteristic lengths.
     Geometry content participates in cache identity.
+
+    With ``curved=True`` every edge on a curve of the source that is not a
+    line becomes a polynomial of degree ``curve_degree`` through points of that
+    curve; its distance to the curve is ``O(h^(curve_degree + 1))``. Otherwise
+    the domain is the polygon through the mesh vertices.
     """
     import hashlib
     path = Path(path).resolve(strict=True)
@@ -1664,8 +1789,10 @@ def gmsh_geo_mesh(mesh_size: float, *, path, **kwargs) -> DGMesh:
     return _generate_gmsh_mesh(
         "geo", mesh_size, build,
         cache_key_data={"source": str(path), "sha256": hashlib.sha256(content).hexdigest()},
+        curve_degree=curve_degree if curved else None,
         **kwargs,
     )
+
 
 def gmsh_polygon_mesh(
         mesh_size: float, *, vertices, verbosity: int = 0,
@@ -1718,6 +1845,8 @@ def gmsh_smooth_star_mesh(
         cache_dir: str | os.PathLike[str] | None = None,
         num_threads: int | None = None,
         log_cache: bool = True,
+        curved: bool = False,
+        curve_degree: int = 4,
 ) -> DGMesh:
     """Generate the sampled smooth star domain used by the FreeFEM torsion/Newton script.
 
@@ -1730,6 +1859,11 @@ def gmsh_smooth_star_mesh(
     the circular CAD wall with an independently sampled regular polygon.
     Both walls belong to the physical boundary group. Gmsh may subdivide
     polygon segments; vertex counts describe geometry, not mesh edge counts.
+
+    ``curved=True`` moves the wall vertices onto the star along rays from
+    ``center`` and replaces each wall edge by a polynomial of degree
+    ``curve_degree`` through points of the star; the hole becomes an exact
+    circle. ``boundary_points`` still bounds the size of the wall edges.
     """
     boundary_points = int(boundary_points)
     mode = int(mode)
@@ -1789,7 +1923,7 @@ def gmsh_smooth_star_mesh(
         cache_key_data["hole_center"] = hole_center
         cache_key_data["hole_boundary_points"] = hole_boundary_points
 
-    return _generate_gmsh_mesh(
+    mesh = _generate_gmsh_mesh(
         "smooth_star",
         mesh_size,
         build,
@@ -1803,6 +1937,21 @@ def gmsh_smooth_star_mesh(
         num_threads=num_threads,
         log_cache=log_cache,
     )
+    if not curved:
+        return mesh
+
+    def star_radius(angle):
+        """Distance of the star from its center."""
+        return radius + amplitude * np.cos(mode * (angle - float(rotation)))
+
+    # Distance between a chord of the sampled polygon and the star: |c''| step^2 / 8.
+    bending = radius + abs(amplitude) * (1 + mode) ** 2
+    walls = [PolarCurve((cx, cy), star_radius, curve_degree)]
+    limits = [bending * (2.0 * np.pi / boundary_points) ** 2 / walls[0].scale]
+    if hole_radius > 0.0:
+        walls.append(CircleCurve(hole_center, hole_radius))
+        limits.append(1.0e-8 if hole_boundary_points is None else (2.0 * np.pi / hole_boundary_points) ** 2)
+    return follow_curves(mesh, walls, tolerance=limits)
 
 
 def gmsh_smooth_star_mesh_with_background_sizes(

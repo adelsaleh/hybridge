@@ -6,8 +6,6 @@ sampling operator evaluates changing coefficients with cuSPARSE on the device.
 
 from __future__ import annotations
 
-from hybridge.core.mesh import require_affine
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -17,10 +15,18 @@ from hybridge.runtime.precision import REAL_DTYPE
 from hybridge.io.live import expanding_color_limits
 
 
+def _mesh_box(mesh):
+    """Lower and upper corner of the bounding box of a mesh, curved edges included."""
+    nodes = np.asarray(mesh.node_coords)
+    geometry = getattr(mesh, "geometry", None)
+    if geometry is not None:
+        nodes = np.concatenate((nodes, mesh.edge_lines(geometry.edge_ids).reshape(-1, 2)))
+    return nodes.min(axis=0), nodes.max(axis=0)
+
+
 def _raster_box(mesh, width: int, height: int):
     """Centre and span of a mesh's raster box: its bounding box enlarged by 4% to the raster aspect ratio."""
-    nodes = np.asarray(mesh.node_coords)
-    lo, hi = nodes.min(axis=0), nodes.max(axis=0)
+    lo, hi = _mesh_box(mesh)
     center = (lo + hi) / 2
     span = (hi - lo) * 1.04
     if np.any(span <= 0):
@@ -69,7 +75,6 @@ class RasterGeometry:
         Connectivity, basis evaluation and host/device sampling are shared
         with Cartesian rendering. No interpolation across DG faces is used.
         """
-        require_affine(mesh, "raster sampling")
         def point_locator():
             """Return Matplotlib's triangle finder for the mesh, which maps points to the index of the triangle that holds them (-1 outside)."""
             from matplotlib.tri import Triangulation
@@ -87,14 +92,17 @@ class RasterGeometry:
         owners, _ = timed_call(
             f"[raster] locating {points.shape[0]:,} pixels in the mesh (host)", verbose,
             lambda: np.asarray(finder(points[:, 0], points[:, 1]), dtype=np.int32))
+        curved = getattr(mesh, "geometry", None) is not None
+        if curved:
+            owners = mesh.geometry.locate(points, owners)
         valid = owners >= 0
         ids = owners[valid]
-        reference = np.einsum(
+        reference = mesh.physical_to_reference(points[valid], ids) if curved else np.einsum(
             "nij,nj->ni", mesh.inv_aff_mats[ids], points[valid]-mesh.aff_vecs[ids])
         if not np.any(valid):
             raise ValueError("no mesh elements cover this sampling grid")
         if bounds is None:
-            lo, hi = nodes.min(axis=0), nodes.max(axis=0)
+            lo, hi = _mesh_box(mesh)
             bounds = (lo[0], hi[0], lo[1], hi[1])
         return cls(width, height, bounds, owners, reference, points)
 
@@ -162,11 +170,13 @@ class RasterGeometry:
 
     def mesh_lines(self, mesh):
         """Static line coordinates in Holoviz's normalized top-left view."""
-        require_affine(mesh, "raster mesh lines")
-        triangles = np.asarray(mesh.triangles)
-        edges = np.concatenate((triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]))
-        edges = np.unique(np.sort(edges, axis=1), axis=0)
-        points = np.asarray(mesh.node_coords)[edges.ravel()].copy()
+        if getattr(mesh, "geometry", None) is not None:
+            points = mesh.edge_lines().reshape(-1, 2)
+        else:
+            triangles = np.asarray(mesh.triangles)
+            edges = np.concatenate((triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]))
+            edges = np.unique(np.sort(edges, axis=1), axis=0)
+            points = np.asarray(mesh.node_coords)[edges.ravel()].copy()
         xmin, xmax, ymin, ymax = self.bounds
         points[:, 0] = (points[:, 0] - xmin) / (xmax - xmin)
         points[:, 1] = (ymax - points[:, 1]) / (ymax - ymin)

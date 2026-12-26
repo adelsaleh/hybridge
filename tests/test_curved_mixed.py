@@ -16,6 +16,8 @@ from hybridge.hdg.metric import pull_back_inverse_diffusion, pull_back_velocity,
 from hybridge.mixed.coefficients import normal_diffusivity_on_faces
 from hybridge.mixed.stabilization import mesh_domain_measures
 from hybridge.solvers.advection_diffusion_reaction import solve_advection_diffusion_reaction_hdg
+from hybridge.solvers.advection_reaction import AdvectionReactionHDGSolver
+from hybridge.solvers.capabilities import BACKEND_CAPABILITIES
 from hybridge.solvers.diffusion_reaction import DiffusionReactionHDGSolver, solve_diffusion_reaction_hdg
 
 pytest.importorskip("numba")
@@ -366,3 +368,35 @@ def test_unsupported_poisson_options_raise(options):
     space = DGSpace(_disk(2), 2, basis_type="dub_orth")
     with pytest.raises(NotImplementedError, match="curved elements"):
         _poisson_solver(space, **options).solve()
+
+
+@pytest.mark.parametrize("capability", [
+    row for row in BACKEND_CAPABILITIES if row.operation == "solve" and (
+        row.solver_backend == "pypardiso" or row.assembly_residency == "device")],
+    ids=lambda row: "-".join(map(str, row.key)))
+def test_every_backend_solves_or_raises_on_curved_meshes(capability):
+    """No solver returns the result of the straight parent mesh."""
+    space = DGSpace(_disk(2), 2, basis_type="dub_orth")
+    zero, one = space.zeros(), space.constant(1.0)
+    still = space.vector_field([zero, zero])
+    options = dict(assembly_backend=capability.assembly_backend, solver=capability.solver_backend,
+                   boundary_mode="eliminate", trace_basis="legendre-modal", verbose=False)
+
+    def solve():
+        """Solve one problem whose solution is known on the disk."""
+        if capability.equation == "advection-reaction":
+            solver = AdvectionReactionHDGSolver(space, **options)
+            return solver.set_problem(one, space.vector_field([one, zero]), one, 1.0).solve()
+        if capability.equation == "diffusion-reaction":
+            return DiffusionReactionHDGSolver(space, source=one, reaction=zero, boundary_condition=0.0,
+                                              hdg_postprocess="none", **options).solve()
+        del options["boundary_mode"]
+        return solve_advection_diffusion_reaction_hdg(one, still, 0.0, 0.0, space, hdg_postprocess="none", **options)
+
+    if not capability.curved_elements:
+        with pytest.raises(NotImplementedError, match="curved elements"):
+            solve()
+        return
+    x, y = np.moveaxis(space.mapped_quads(), -1, 0)
+    exact = 1.0 if capability.equation == "advection-reaction" else 0.25 * (1.0 - x**2 - y**2)
+    np.testing.assert_allclose(solve().field.values(), exact, atol=1.0e-3)

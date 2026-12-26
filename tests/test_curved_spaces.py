@@ -222,14 +222,11 @@ def test_unsupported_operations_raise_on_curved_meshes():
     from hybridge.transport.residual import HDGTraceWorkspace
 
     space = DGSpace(_disk(2), 2, basis_type="dub_orth")
-    field = space.project_callable(_smooth)
     calls = [
-        lambda: field.values_at_xy(np.zeros((1, 2))),
         lambda: ContinuousLagrangeSpace(space.mesh, 2),
         lambda: assemble_hdg_gram(space),
         lambda: CGPoissonSolver(space),
         lambda: HDGTraceWorkspace(space, backend="device"),
-        lambda: space.mesh.physical_to_reference(np.zeros((1, 2)), np.zeros(1, dtype=int)),
     ]
     for call in calls:
         with pytest.raises(NotImplementedError, match="curved elements"):
