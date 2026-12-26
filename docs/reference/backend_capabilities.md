@@ -25,20 +25,20 @@ is checked by `tests/test_backend_capabilities.py`.
 <!-- BEGIN GENERATED CAPABILITY MATRIX -->
 | Equation | Operation | Assembly | Sparse solve | Assembly residency | Solve residency | Reconstruction | Boundary modes | Trace bases | Curved elements | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|
-| advection-reaction | assemble | numpy | none | host | none | none | penalty, eliminate | legacy-lagrange, legendre-modal | no | Accepts quadrature-point advection, reaction and source (QuadratureVectorField, QuadratureScalar). |
-| advection-reaction | assemble | numba | none | host | none | none | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | no | Accepts quadrature-point advection, reaction and source; they force the per-point volume operator. |
+| advection-reaction | assemble | numpy | none | host | none | none | penalty, eliminate | legacy-lagrange, legendre-modal | yes | Accepts quadrature-point advection, reaction and source (QuadratureVectorField, QuadratureScalar). |
+| advection-reaction | assemble | numba | none | host | none | none | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | yes | Accepts quadrature-point advection, reaction and source; they force the per-point volume operator. |
 | advection-reaction | assemble | cupy | none | device (optional host copy) | none | none | penalty, eliminate | legacy-lagrange, legendre-modal | no | COO values and RHS remain on-device unless host assembly diagnostics are requested. |
 | advection-reaction | assemble | raw-cuda | none | device -> host | none | none | eliminate, zero-flux | legacy-lagrange, legendre-modal | no | Assembly-only diagnostics materialize the reduced system on the host. Quadrature-point advection, reaction and source need fused or split3 local assembly and the quadrature volume operator. |
-| advection-reaction | solve | numpy | scipy | host | host | host | penalty, eliminate | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numpy | pypardiso | host | host | host | penalty, eliminate | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numpy | petsc | host | host | host | penalty, eliminate | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numpy | cupyx | host | host -> device -> host | host | penalty, eliminate | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numpy | amgx | host | host -> device -> host | host | penalty, eliminate | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numba | scipy | host | host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numba | pypardiso | host | host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numba | petsc | host | host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numba | cupyx | host | host -> device -> host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | no | - |
-| advection-reaction | solve | numba | amgx | host | host -> device -> host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | no | - |
+| advection-reaction | solve | numpy | scipy | host | host | host | penalty, eliminate | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numpy | pypardiso | host | host | host | penalty, eliminate | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numpy | petsc | host | host | host | penalty, eliminate | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numpy | cupyx | host | host -> device -> host | host | penalty, eliminate | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numpy | amgx | host | host -> device -> host | host | penalty, eliminate | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numba | scipy | host | host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numba | pypardiso | host | host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numba | petsc | host | host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numba | cupyx | host | host -> device -> host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | yes | - |
+| advection-reaction | solve | numba | amgx | host | host -> device -> host | host | penalty, eliminate, zero-flux | legacy-lagrange, legendre-modal | yes | - |
 | advection-reaction | solve | cupy | scipy | device (optional host copy) | host | device (optional host copy) | penalty, eliminate | legacy-lagrange, legendre-modal | no | Cupyx stays device-native with no preconditioner, a device operator, or device ILU(1); host solvers and host ILU export materialize the trace system. |
 | advection-reaction | solve | cupy | pypardiso | device (optional host copy) | host | device (optional host copy) | penalty, eliminate | legacy-lagrange, legendre-modal | no | Cupyx stays device-native with no preconditioner, a device operator, or device ILU(1); host solvers and host ILU export materialize the trace system. |
 | advection-reaction | solve | cupy | petsc | device (optional host copy) | host | device (optional host copy) | penalty, eliminate | legacy-lagrange, legendre-modal | no | Cupyx stays device-native with no preconditioner, a device operator, or device ILU(1); host solvers and host ILU export materialize the trace system. |

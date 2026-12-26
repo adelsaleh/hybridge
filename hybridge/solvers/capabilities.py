@@ -35,7 +35,7 @@ _ALL_DIFFUSION_NUMPY_TRACE_BASES = _PRODUCTION_TRACE_BASES + ("bernstein",)
 # Assembly paths that accept meshes with curved elements (DGMesh.geometry).
 _CURVED_ELEMENT_ASSEMBLY = frozenset(
     (equation, backend)
-    for equation in ("advection-diffusion-reaction", "diffusion-reaction")
+    for equation in ("advection-reaction", "advection-diffusion-reaction", "diffusion-reaction")
     for backend in ("numpy", "numba")
 )
 _CAPABILITY_DOC = "docs/reference/backend_capabilities.md"

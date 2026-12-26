@@ -89,7 +89,12 @@ def pull_back_inverse_diffusion(inverse, metric: VolumeMetric):
 
 
 def parent_velocity(velocity, space: DGSpace):
-    """Return volume velocities ``(K, nq, 2)`` with the curved elements pulled back."""
+    """Return volume velocities ``(K, nq, 2)`` with the curved elements pulled back.
+
+    An affine mesh returns the input.
+    """
+    if space.mesh.geometry is None:
+        return velocity
     metric = volume_metric(space)
     out = velocity.copy()
     out[metric.elements] = pull_back_velocity(velocity[metric.elements], metric)
@@ -97,8 +102,13 @@ def parent_velocity(velocity, space: DGSpace):
 
 
 def parent_face_values(values, space: DGSpace, trace_space: DGTraceSpace):
-    """Return face values ``(K, 3, nq)`` times the length ratio ``s`` of curved faces."""
+    """Return face values ``(K, 3, nq)`` times the length ratio ``s`` of curved faces.
+
+    An affine mesh returns the input.
+    """
     geometry = space.mesh.geometry
+    if geometry is None:
+        return values
     out = np.array(values, copy=True)
     out[geometry.elements] *= geometry.face_scale(trace_space.quads)
     return out

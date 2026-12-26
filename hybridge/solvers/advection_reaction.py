@@ -371,7 +371,6 @@ class AdvectionReactionHDGSolver:
             **option_overrides,
     ) -> None:
         """Initialize a reusable advection-reaction solver for one DG space."""
-        require_affine(space.mesh, "AdvectionReactionHDGSolver")
         self.space = space
         self.options = (options or AdvectionReactionHDGOptions()).with_overrides(**option_overrides)
         if options is None:
@@ -707,6 +706,7 @@ class AdvectionReactionHDGSolver:
             raise ValueError(
                 "tangent-boundary BSR assembly requires boundary_mode='zero-flux'"
             )
+        require_affine(self.space.mesh, "tangent-boundary BSR assembly")
         local_assembly = _resolve_local_assembly(
             self.space, normalize_trace_basis(options.trace_basis), options.raw_local_assembly,
             bsr_output=True, raw_lu_mode=options.raw_lu_mode, workspace=self._raw_cuda_tsle_workspace,
@@ -1093,9 +1093,10 @@ def solve_advection_reaction_hdg(
         By default returns an :class:`AdvectionReactionResult`.  For legacy-like
         tuple output, request keys such as ``"trace"`` or ``"timings"``.
     """
-    require_affine(space.mesh, "solve_advection_reaction_hdg")
     want = tuple(return_)
     effective_backend = normalize_assembly_backend(assembly_backend)
+    if effective_backend not in {"numpy", "numba"}:
+        require_affine(space.mesh, f"advection-reaction with assembly_backend={effective_backend!r}")
     trace_basis = normalize_trace_basis(trace_basis)
     if materialize_host_solution is None:
         wants_host_solution = effective_backend not in {"cupy", "raw-cuda"}

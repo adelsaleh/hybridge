@@ -18,7 +18,8 @@ from hybridge.hdg.matrices import (
 )
 
 from typing import Callable
-from hybridge.hdg.coefficients import _normalize_coefficient_values
+from hybridge.hdg.coefficients import _normalize_coefficient_values, beta_values_on_volume
+from hybridge.hdg.metric import parent_face_values, parent_velocity
 
 
 
@@ -28,6 +29,8 @@ def advection_mats(test_space: DGSpace, beta: VectorDGField) -> np.ndarray:
     test_space.assert_same_mesh(beta_space)
     if beta.components[1].space.mesh is not beta_space.mesh:
         raise ValueError("beta components must share the same mesh")
+    if test_space.mesh.is_curved:
+        return _values_advection_mats(test_space, beta_values_on_volume(beta, None, test_space))
 
     scaled_inv_t = test_space.mesh.aff_jacs[:, None, None] * test_space.mesh.inv_aff_mats_t
     test_basis = test_space.quad_data.bas_of_quads
@@ -120,6 +123,7 @@ def boundary_mass_from_normal_flux(
     """
     trace_ref = _trace_ref(test_space, trace_space)
     beta_dot_normal = _require_normal_flux(beta_dot_normal, test_space, trace_space=trace_ref)
+    beta_dot_normal = parent_face_values(beta_dot_normal, test_space, trace_ref)
     return boundary_mass_from_trace_stabilization(test_space, np.abs(beta_dot_normal), trace_space=trace_ref)
 
 
@@ -134,6 +138,7 @@ def set_boundary_mass_from_normal_flux(
     out = _require_local_matrix_out(out, test_space)
     trace_ref = _trace_ref(test_space, trace_space)
     beta_dot_normal = _require_normal_flux(beta_dot_normal, test_space, trace_space=trace_ref)
+    beta_dot_normal = parent_face_values(beta_dot_normal, test_space, trace_ref)
     np.einsum(
         "Kf,Kfq,fiq,fjq->Kij",
         test_space.mesh.jacs_el_fc,
@@ -176,6 +181,7 @@ def element_boundary_mats_from_normal_flux(
     r"""Assemble element-to-trace upwind coupling from cached normal flux."""
     trace_ref = _trace_ref(test_space, trace_space)
     beta_dot_normal = _require_normal_flux(beta_dot_normal, test_space, trace_space=trace_ref)
+    beta_dot_normal = parent_face_values(beta_dot_normal, test_space, trace_ref)
     return element_boundary_mats_from_trace_weight(
         test_space,
         np.abs(beta_dot_normal) - beta_dot_normal,
@@ -210,6 +216,7 @@ def _callable_advection_mats(space: DGSpace, beta: tuple[Callable, Callable]) ->
 
 def _values_advection_mats(space: DGSpace, beta_values: np.ndarray) -> np.ndarray:
     r"""Assemble advection matrices from advection values ``(K, NQV, 2)`` at the volume quadrature points."""
+    beta_values = parent_velocity(beta_values, space)
     scaled_inv_t = space.mesh.aff_jacs[:, None, None] * space.mesh.inv_aff_mats_t
     return np.einsum(
         "Kqd,KdD,jq,Diq,q->Kij",

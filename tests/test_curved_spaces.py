@@ -228,7 +228,7 @@ def test_unsupported_operations_raise_on_curved_meshes():
         lambda: ContinuousLagrangeSpace(space.mesh, 2),
         lambda: assemble_hdg_gram(space),
         lambda: CGPoissonSolver(space),
-        lambda: HDGTraceWorkspace(space),
+        lambda: HDGTraceWorkspace(space, backend="device"),
         lambda: space.mesh.physical_to_reference(np.zeros((1, 2)), np.zeros(1, dtype=int)),
     ]
     for call in calls:

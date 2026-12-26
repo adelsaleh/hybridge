@@ -19,6 +19,7 @@ from contextlib import nullcontext
 
 import numpy as np
 
+from hybridge.hdg.metric import parent_face_values, parent_velocity
 from hybridge.runtime.precision import REAL_DTYPE
 
 
@@ -31,9 +32,10 @@ class HDGTraceWorkspace:
 
     def __init__(self, space, *, trace_basis="legacy-lagrange", backend="host"):
         """Bind the fixed space and its existing host/device mirrors."""
-        require_affine(space.mesh, "HDGTraceWorkspace")
         if backend not in {"host", "device"}:
             raise ValueError("workspace backend must be 'host' or 'device'")
+        if backend == "device":
+            require_affine(space.mesh, "HDGTraceWorkspace(backend='device')")
         self.space, self.backend = space, backend
         self.trace_host = space.trace_space(trace_basis)
         self.xp, self.cspace = np, None
@@ -106,6 +108,8 @@ class UpwindHDGTransportResidual(HDGTraceWorkspace):
         self.side_count = self.side_present.sum(axis=1)
         self.active_faces = (mesh.interior_face_mask if self.boundary_mode == "zero-flux"
                              else xp.ones((mesh.num_tri, 3), dtype=bool))
+        if self.space.mesh.is_curved:
+            self.curved_normals = self.space.mesh.face_normals(self.trace_host.quads)
         self.face_basis = trace.bas_of_bd_quads
         self._advection_bases = {}
         self.face_weighted_basis = trace.weighted_bas_of_bd_quads
@@ -255,12 +259,18 @@ class UpwindHDGTransportResidual(HDGTraceWorkspace):
                 b = coeffs[component]
                 self.beta_volume[:, :, component] = b @ beta_volume_basis
                 self.beta_face[:, :, :, component] = xp.einsum("ki,fiq->kfq", b, beta_face_basis)
-            self.normal_flux[:] = xp.einsum("kfqd,kfd->kfq", self.beta_face, mesh.normals)
+            if self.space.mesh.is_curved:
+                self.normal_flux[:] = np.einsum("kfqd,kfqd->kfq", self.beta_face, self.curved_normals)
+            else:
+                self.normal_flux[:] = xp.einsum("kfqd,kfd->kfq", self.beta_face, mesh.normals)
         from hybridge.hdg.stabilization import (effective_advection_normal_flux,
                                               resolve_transport_stabilization)
         self.normal_flux[:] = effective_advection_normal_flux(
             self.normal_flux, mesh,
             resolve_transport_stabilization(self.advection_stabilization, beta), xp=xp)
+        # Curved elements are integrated on their parent triangles.
+        self.normal_flux[:] = parent_face_values(self.normal_flux, self.space, self.trace_host)
+        self.beta_volume[:] = parent_velocity(self.beta_volume, self.space)
         self.normal_flux *= self.active_faces[:, :, None]
         xp.abs(self.normal_flux, out=self.tau)
         xp.subtract(self.tau, self.normal_flux, out=self.gamma)

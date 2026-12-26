@@ -33,6 +33,8 @@ from hybridge.hdg.coefficients import (
     beta_values_on_volume,
     reaction_values_on_volume,
 )
+from hybridge.hdg.metric import parent_face_values, parent_velocity
+from hybridge.transport.curved import parent_transport_coefficients
 from hybridge.transport.advection_field import AdvectionFieldReference, advection_field_coefficients, advection_field_reference, advection_field_space
 from hybridge.transport.numba_kernels import (
     assemble_face_trace_weights_kernel,
@@ -117,7 +119,7 @@ def assemble_local_advection_reaction_numba(
         advection_stabilization,
         trace_space=trace_ref,
     )
-    tau_face = np.ascontiguousarray(tau_face, dtype=np.float64)
+    tau_face = np.ascontiguousarray(parent_face_values(tau_face, space, trace_ref), dtype=np.float64)
     if zero_boundary_flux:
         tau_face = tau_face.copy()
         _zero_boundary_face_values(space, beta_dot_normal, tau_face)
@@ -126,6 +128,8 @@ def assemble_local_advection_reaction_numba(
         reaction_values = np.ascontiguousarray(reaction.values(np), dtype=np.float64)
     else:
         reaction_values = reaction_values_on_volume(reaction, space)
+    reaction_values = space.parent_values(reaction_values)
+    beta_volume = parent_velocity(beta_volume, space)
     timings["coefficient_values"] = time.perf_counter() - start
 
     local_mats = np.empty((space.mesh.num_tri, space.el_dof, space.el_dof), dtype=np.float64)
@@ -148,7 +152,7 @@ def assemble_local_advection_reaction_numba(
         np.ascontiguousarray(trace_ref.weighted_bas_of_bd_quads, dtype=np.float64),
         np.ascontiguousarray(trace_ref.weighted_bas1d_of_ref_edg_qds, dtype=np.float64),
         beta_volume,
-        beta_dot_normal,
+        parent_face_values(beta_dot_normal, space, trace_ref),
         tau_face,
         reaction_values,
     )
@@ -241,6 +245,10 @@ def _advection_trace_weight_tables(
         bool(pointwise_beta),
         _POINTWISE_FLUX_DUMMY if beta_normal_flux is None else np.ascontiguousarray(beta_normal_flux, dtype=np.float64),
     )
+    if mesh.is_curved and tau_kind in {1, 2}:
+        # A prescribed tau is physical; the normal flux already carries the length ratio.
+        tau_face_values = parent_face_values(tau_face_values, space, trace_ref)
+        gamma_face_values = tau_face_values - beta_normal_flux
     return tau_face_values, gamma_face_values
 
 
@@ -355,8 +363,13 @@ def _fused_coefficient_inputs(source, beta_field, reaction, space: DGSpace, trac
 
     Returns the source coefficients, the advection field and reaction kernel inputs, the volume
     tables (the per-point operator is forced for any quadrature-point coefficient) and
-    the five pointwise kernel arguments in launch order.
+    the five pointwise kernel arguments in launch order. On curved meshes these are the
+    values of the parent triangles, while ``normal_flux`` stays the physical ``beta.n``.
     """
+    normal_flux = None
+    if space.mesh.is_curved:
+        source, beta_field, reaction, normal_flux = parent_transport_coefficients(
+            source, beta_field, reaction, space, trace_ref)
     source_coeffs, source_kind = _source_coefficients(_source_input(source, space), space)
     beta_coeffs, advection, pointwise_beta, beta_normal_flux, beta_volume_values = _advection_inputs(
         beta_field, space, trace_ref)
@@ -369,6 +382,7 @@ def _fused_coefficient_inputs(source, beta_field, reaction, space: DGSpace, trac
         reaction_coeffs=reaction_coeffs, reaction_scalar=reaction_scalar, reaction_is_scalar=reaction_is_scalar,
         volume_tables=_volume_quadrature_tables(space, advection, use),
         pointwise_beta=pointwise_beta, beta_normal_flux=beta_normal_flux,
+        normal_flux=beta_normal_flux if normal_flux is None else normal_flux,
         pointwise=(bool(pointwise_beta), beta_normal_flux, beta_volume_values, bool(pointwise_reaction),
                    reaction_values),
     )
@@ -444,7 +458,7 @@ def assemble_projected_trace_system_numba(
     start = time.perf_counter()
     boundary_trace = hdg_assembly.boundary_trace_coefficients(boundary_condition, space, trace_space=trace_ref)
     if beta_dot_normal is None and inputs["pointwise_beta"]:
-        beta_dot_normal = inputs["beta_normal_flux"]
+        beta_dot_normal = inputs["normal_flux"]
     elif beta_dot_normal is None:
         beta_dot_normal = hdg_coefficients.advective_boundary_normal(beta_field, space, trace_space=trace_ref)
     else:
@@ -593,7 +607,7 @@ def assemble_projected_trace_system_eliminated_numba(
             raise ValueError("boundary_condition is required unless zero_boundary_flux=True")
         boundary_trace = hdg_assembly.boundary_trace_coefficients(boundary_condition, space, trace_space=trace_ref)
     if beta_dot_normal is None and inputs["pointwise_beta"]:
-        beta_dot_normal = inputs["beta_normal_flux"]
+        beta_dot_normal = inputs["normal_flux"]
     elif beta_dot_normal is None:
         beta_dot_normal = hdg_coefficients.advective_boundary_normal(beta_field, space, trace_space=trace_ref)
     else:

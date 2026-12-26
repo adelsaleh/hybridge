@@ -8,6 +8,7 @@ import hybridge.core.mass as core_mass
 import hybridge.hdg.stabilization as hdg_stabilization
 import hybridge.transport.local_numpy as transport_local_numpy
 from hybridge.hdg import condensation as hdg_assembly, matrices as hdg_mats
+from hybridge.hdg.metric import parent_face_values
 from hybridge.hdg.stabilization import is_conflict_averaged_upwind
 from hybridge.runtime.logging import _detailed_logging, _timed_call
 from hybridge.solvers.advection_stages import (
@@ -166,6 +167,8 @@ def assemble_transport_numpy(inputs: TransportAssemblyInputs) -> TransportAssemb
         advection_stabilization,
         trace_space=trace_space_host,
     )
+    tau_face = parent_face_values(tau_face, space, trace_space_host)
+    gamma_face = parent_face_values(gamma_face, space, trace_space_host)
 
     def assemble_local_mats():
         """Assemble and invert the element-local advection-reaction matrices."""
