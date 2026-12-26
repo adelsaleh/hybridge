@@ -32,6 +32,10 @@ algorithm, API, backend, or release contracts.
   layering and reorganization by HDG operator family (transport AR; mixed DR and
   ADR, where DR is ADR at β = 0), shared-helper consolidation, the divergence
   bugs fixed first, the implemented layout, and its status.
+- [`curvilinear_elements.md`](curvilinear_elements.md): triangles that follow curved boundaries
+  (exact circle and ellipse arcs, polynomial edges for other curves), with polynomials on the
+  reference triangle, the Piola map for the flux, and the geometry passed to the existing kernels
+  as coefficients at the quadrature points.
 
 ## Ownership And Lifecycle
 
