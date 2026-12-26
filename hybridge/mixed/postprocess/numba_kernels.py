@@ -725,6 +725,9 @@ def solve_adr_primal_from_total_flux_postprocess_kernel(
         tau_total,
         mean_base,
         inverse_diffusion,
+        curved_slot,
+        curved_mean_base,
+        curved_mean_post,
 ):
     r"""Solve the coupled degree-p+1 ADR Neumann postprocess on each element.
 
@@ -740,7 +743,9 @@ def solve_adr_primal_from_total_flux_postprocess_kernel(
     Its volume-divergence and boundary-normal moments are prescribed by the
     already reconstructed conservative total flux ``q_h^{T,*}``.  ``eta`` is
     the scalar Neumann multiplier paired with the mean constraint
-    ``(u_h^*,1)_K=(u_h,1)_K``.
+    ``(u_h^*,1)_K=(u_h,1)_K``. Elements with ``curved_slot >= 0`` take the
+    integrals of the basis functions from that row of ``curved_mean_base`` and
+    ``curved_mean_post``; their other inputs are given on the parent triangle.
     """
     num_elements = aff_jacs.shape[0]
     post_el_dof = volume_basis.shape[1]
@@ -862,14 +867,19 @@ def solve_adr_primal_from_total_flux_postprocess_kernel(
                     rhs[boundary_row, 0] += scale * total_normal * test_a
 
         # Replace the Neumann null mode by the raw-primal element mean.
+        slot = curved_slot[element]
         mean_value = 0.0
         for j in range(base_el_dof):
-            mean_value += base_primal_coeffs[element, j] * mean_base[j]
+            mean_value += base_primal_coeffs[element, j] * (
+                mean_base[j] if slot < 0 else curved_mean_base[slot, j])
         rhs[multiplier, 0] = jac * mean_value
         for j in range(post_el_dof):
             mean = 0.0
-            for q in range(volume_quads):
-                mean += volume_weights[q] * volume_basis[q, j]
+            if slot < 0:
+                for q in range(volume_quads):
+                    mean += volume_weights[q] * volume_basis[q, j]
+            else:
+                mean = curved_mean_post[slot, j]
             matrix[multiplier, j] = jac * mean
 
         lu_factor_inplace(matrix, pivots)

@@ -32,6 +32,12 @@ _SCIPY_ITERATIVE_SOLVERS = {
 _CUPYX_SOLVERS = {"bicgstab", "bicg_stab", "bcgs", "cg", "cgs", "gmres"}
 _PRODUCTION_TRACE_BASES = ("legacy-lagrange", "legendre-modal")
 _ALL_DIFFUSION_NUMPY_TRACE_BASES = _PRODUCTION_TRACE_BASES + ("bernstein",)
+# Assembly paths that accept meshes with curved elements (DGMesh.geometry).
+_CURVED_ELEMENT_ASSEMBLY = frozenset(
+    (equation, backend)
+    for equation in ("advection-diffusion-reaction", "diffusion-reaction")
+    for backend in ("numpy", "numba")
+)
 _CAPABILITY_DOC = "docs/reference/backend_capabilities.md"
 
 
@@ -54,6 +60,11 @@ class BackendCapability:
     def key(self) -> tuple[str, str, str, str | None]:
         """Return the canonical lookup key for this capability row."""
         return self.equation, self.operation, self.assembly_backend, self.solver_backend
+
+    @property
+    def curved_elements(self) -> bool:
+        """Return whether this row accepts meshes with curved elements."""
+        return (self.equation, self.assembly_backend) in _CURVED_ELEMENT_ASSEMBLY
 
 
 def _assembly_capability(
@@ -858,8 +869,8 @@ def validate_diffusion_backend_configuration(
 def render_backend_capability_table() -> str:
     """Render the checked-in Markdown table from the authoritative records."""
     lines = [
-        "| Equation | Operation | Assembly | Sparse solve | Assembly residency | Solve residency | Reconstruction | Boundary modes | Trace bases | Notes |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Equation | Operation | Assembly | Sparse solve | Assembly residency | Solve residency | Reconstruction | Boundary modes | Trace bases | Curved elements | Notes |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for capability in BACKEND_CAPABILITIES:
         lines.append(
@@ -875,6 +886,7 @@ def render_backend_capability_table() -> str:
                     capability.reconstruction_residency,
                     ", ".join(capability.boundary_modes),
                     ", ".join(capability.trace_bases),
+                    "yes" if capability.curved_elements else "no",
                     capability.notes or "-",
                 )
             )

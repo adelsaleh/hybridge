@@ -16,6 +16,7 @@ from hybridge.hdg.metric import pull_back_inverse_diffusion, pull_back_velocity,
 from hybridge.mixed.coefficients import normal_diffusivity_on_faces
 from hybridge.mixed.stabilization import mesh_domain_measures
 from hybridge.solvers.advection_diffusion_reaction import solve_advection_diffusion_reaction_hdg
+from hybridge.solvers.diffusion_reaction import DiffusionReactionHDGSolver, solve_diffusion_reaction_hdg
 
 pytest.importorskip("numba")
 UNIT = CircleCurve((0.0, 0.0), 1.0)
@@ -173,9 +174,12 @@ def test_advection_diffusion_on_an_ellipse():
         beta = space.vector_field([space.project_callable(lambda x, y: -y / b**2),
                                    space.project_callable(lambda x, y: x / a**2)])
         result = solve_advection_diffusion_reaction_hdg(
-            source, beta, 1.0, 0.0, space, diffusion=np.diag([2.0, 1.0]), **OPTIONS)
-        errors.append(_errors(result, solution, flux, 3))
-    assert np.all(np.log2(np.divide(*errors)) > 3.6), errors
+            source, beta, 1.0, 0.0, space, diffusion=np.diag([2.0, 1.0]),
+            **{**OPTIONS, "hdg_postprocess": "both"}, flux_postprocess_space="RT_projection")
+        recovered = evaluate_scalar_error(result.postprocessed_field, solution, volume_quad_1d=10).metrics.l2
+        errors.append((*_errors(result, solution, flux, 3), recovered))
+    rates = np.log2(np.divide(*errors))
+    assert np.all(rates > [3.6, 3.6, 4.6]), (rates, errors)
 
 
 def test_flux_balance_and_normal_flux_of_the_piola_field():
@@ -267,3 +271,98 @@ def test_flux_norms_are_physical_and_misuse_raises():
         solve_advection_diffusion_reaction_hdg(
             space.zeros(), space.vector_field([space.zeros(), space.zeros()]), 1.0, 0.0, space,
             **{**OPTIONS, "assembly_backend": "raw-cuda", "solver": "amgx"})
+
+
+POISSON = dict(assembly_backend="numba", boundary_mode="eliminate", solver="pypardiso", preconditioner=None,
+               solver_rtol=1.0e-11, trace_basis="legendre-modal", hdg_postprocess="both",
+               flux_postprocess_space="RT_projection", verbose=False)
+
+
+def _poisson_solver(space, **options):
+    """Public Poisson solver for the disk problem."""
+    return DiffusionReactionHDGSolver(space, source=space.project_callable(_disk_source), reaction=space.zeros(),
+                                      boundary_condition=0.0, **{**POISSON, **options})
+
+
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
+def test_postprocessed_solution_gains_one_order(order):
+    """``u*`` converges at the rate ``p+2`` and the RT flux at ``p+1``."""
+    errors = []
+    for rings in ((4, 8) if order > 2 else (8, 16)):
+        # The source keeps its own quadrature so that its projection does not limit u*.
+        space = DGSpace(_disk(rings), order, basis_type="dub_orth")
+        result = DiffusionReactionHDGSolver(space, source=_disk_source, reaction=0.0, boundary_condition=0.0,
+                                            **POISSON).solve()
+        points = 2 * order + 4
+        errors.append((
+            evaluate_scalar_error(result.postprocessed_field, _disk_solution, volume_quad_1d=points).metrics.l2,
+            evaluate_vector_error(result.postprocessed_flux, _disk_flux, volume_quad_1d=points).metrics.l2))
+    rates = np.log2(np.divide(*errors))
+    assert rates[0] > order + 1.6 and rates[1] > order + 0.6, (rates, errors)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+def test_poisson_solver_agrees_with_the_adr_solver(backend):
+    """Function, class and ADR solver give one solution; the matrix is symmetric positive definite."""
+    space = DGSpace(_disk(2), 3, basis_type="dub_orth")
+    solver = _poisson_solver(space, assembly_backend=backend)
+    result = solver.solve()
+    one_shot = solve_diffusion_reaction_hdg(
+        solver.source, solver.reaction, 0.0, space, **{**POISSON, "assembly_backend": backend})
+    adr = _poisson(space, solver.source, trace_basis="legendre-modal", hdg_postprocess="both",
+                   flux_postprocess_space="RT_projection")
+    for name in ("field", "flux", "postprocessed_field", "postprocessed_flux"):
+        values = getattr(result, name).values()
+        # The ADR solver recovers u* from the RT flux, a different local problem.
+        for other in (one_shot,) if name == "postprocessed_field" else (one_shot, adr):
+            np.testing.assert_allclose(getattr(other, name).values(), values, atol=1.0e-10, err_msg=name)
+    size = result.solve_rhs.size
+    matrix = np.zeros((size, size))
+    np.add.at(matrix, (result.solve_matrix_rows, result.solve_matrix_cols), result.solve_matrix_data)
+    np.testing.assert_allclose(matrix, matrix.T, atol=1.0e-12)
+    assert np.linalg.eigvalsh(matrix)[0] > 0.0
+
+    solver.set_source(space.constant(1.0))
+    parabola = solver.solve()
+    x, y = np.moveaxis(space.mapped_quads(), -1, 0)
+    np.testing.assert_allclose(parabola.postprocessed_field.integral(), np.pi / 8.0, rtol=1.0e-5)
+    assembled = solver.assemble_global_matrix()
+    np.testing.assert_allclose(assembled.rhs, parabola.solve_rhs, atol=1.0e-13)
+    np.testing.assert_allclose(parabola.field.values(), 0.25 * (1.0 - x**2 - y**2), atol=2.0e-4)
+
+
+def test_recoveries_keep_means_and_local_balance():
+    """``u*`` keeps the element means of ``u_h``; the RT flux balances the source on every element."""
+    from hybridge.core.quadrature import _reference_edge_points_from_1d
+
+    space = DGSpace(_disk(3), 2, basis_type="dub_orth", volume_quad_1d=8)
+    mesh = space.mesh
+    beta = space.vector_field([space.project_callable(lambda x, y: x + 0.2), space.project_callable(lambda x, y: y * x)])
+    advected = solve_advection_diffusion_reaction_hdg(
+        _disk_source, beta, 0.5, 0.0, space, diffusion=np.array([[1.0, 0.2], [0.2, 1.5]]),
+        **{**OPTIONS, "hdg_postprocess": "both"}, flux_postprocess_space="RT_projection")
+    still = _poisson_solver(space).solve()
+    points, weights = space.quad_data.Krf_quads, space.quad_data.Krf_w
+    for result in (advected, still):
+        means = [mesh.parent_values(field.values_at_ref(points), points) @ weights
+                 for field in (result.field, result.postprocessed_field)]
+        np.testing.assert_allclose(means[1], means[0], atol=1.0e-12)
+    t, line_weights = np.polynomial.legendre.leggauss(6)
+    faces = _reference_edge_points_from_1d(t).reshape(-1, 2)
+    flux = still.postprocessed_flux.values_at_ref(faces).reshape(2, mesh.num_tri, t.size, 3).transpose(1, 3, 2, 0)
+    scale = np.ones(flux.shape[:3])
+    scale[mesh.geometry.elements] = mesh.geometry.face_scale(t)
+    normal = np.einsum("Kfqd,Kfqd->Kfq", flux, mesh.face_normals(t)) * scale
+    outflow = np.sum((normal @ line_weights) * mesh.jacs_el_fc, axis=1)
+    source = mesh.aff_jacs * (mesh.parent_values(space.project_callable(_disk_source).values(), points) @ weights)
+    np.testing.assert_allclose(outflow, source, atol=1.0e-11)
+
+
+@pytest.mark.parametrize("options", [
+    dict(flux_postprocess_space="l2_closest"), dict(boundary_mode="penalty", assembly_backend="numpy"),
+    dict(assembly_backend="cupy", solver="amgx"), dict(cache_local_factors="schur-lu"),
+    dict(trace_basis="bernstein", assembly_backend="numpy", hdg_postprocess="none")])
+def test_unsupported_poisson_options_raise(options):
+    space = DGSpace(_disk(2), 2, basis_type="dub_orth")
+    with pytest.raises(NotImplementedError, match="curved elements"):
+        _poisson_solver(space, **options).solve()

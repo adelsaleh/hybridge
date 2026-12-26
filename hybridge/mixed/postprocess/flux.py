@@ -473,10 +473,13 @@ def _postprocess_rt_flux_from_samples(
         from hybridge.core.device import field_from_cupy_coefficients
         return VectorDGField(tuple(field_from_cupy_coefficients(post_space, c, name=name)
                                    for c in coeffs), name=name)
-    return (post_space * post_space).field(
+    recovered = (post_space * post_space).field(
         (coeffs[0], coeffs[1]),
         name=name,
     )
+    # Curved elements are recovered on their parent triangle, where the RT space is a polynomial space.
+    recovered.piola = space.mesh.is_curved
+    return recovered
 
 
 def _postprocess_diffusion_rt_flux(
@@ -519,11 +522,14 @@ def _postprocess_diffusion_rt_flux(
         "Kfa,aq->Kfq", local_trace, trace_basis, optimize=True
     )
     normals = space.mesh.normals
-    tau = normalize_diffusion_stabilization(stabilization, space)
+    tau = normalize_diffusion_stabilization(stabilization, space)[..., None]
+    if space.mesh.is_curved:
+        from hybridge.hdg.metric import parent_face_values
+        tau = parent_face_values(np.broadcast_to(tau, u_face.shape), space, post_space.trace_space("bernstein"))
     numerical_normal_flux = (
         normals[..., 0, None] * qx_face
         + normals[..., 1, None] * qy_face
-        + tau[..., None] * (u_face - hat_face)
+        + tau * (u_face - hat_face)
     )
     total_flux_values = np.ascontiguousarray(
         np.stack(
@@ -663,6 +669,10 @@ def _postprocess_diffusion_solution(
             cache.primal_lu,
             cache.primal_pivots,
         )
+        if space.mesh.is_curved:
+            from hybridge.mixed.postprocess.curved import curved_primal_coefficients
+            coeffs[space.mesh.geometry.elements] = curved_primal_coefficients(
+                local_unknowns, (inv00, inv01, inv10, inv11), space, cache.post_space)
         postprocessed_field = cache.post_space.field(coeffs, name="u_h_star")
 
     if want_flux and flux_space == "RT_projection":

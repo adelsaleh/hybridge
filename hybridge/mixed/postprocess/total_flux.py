@@ -13,6 +13,13 @@ from hybridge.mixed.postprocess.flux import (
     _postprocess_rt_flux_from_samples,
 )
 from hybridge.hdg import condensation as hdg
+from hybridge.hdg.metric import (
+    parent_face_values,
+    pull_back_inverse_diffusion,
+    pull_back_velocity,
+    volume_metric,
+)
+from hybridge.mixed.postprocess.curved import curved_mean_tables
 
 
 def _beta_field(beta, space: DGSpace) -> VectorDGField:
@@ -30,7 +37,10 @@ def _adr_postprocess_samples(
         advection_stabilization,
         *, xp=np,
 ) -> tuple[Any, Any, Any]:
-    """Sample beta and total stabilization on degree-p+1 quadrature rules."""
+    """Sample beta and total stabilization on degree-p+1 quadrature rules.
+
+    Curved elements return the values of their parent triangle.
+    """
     if xp is np:
         coefficients = lambda field: field.coeffs
     else:
@@ -63,11 +73,9 @@ def _adr_postprocess_samples(
                 "Ki,fiq->Kfq", coefficients(field), face_basis, optimize=True
             )
 
-    normals = xp.asarray(space.mesh.normals)
-    beta_n = (
-        beta_face[..., 0] * normals[..., 0, None]
-        + beta_face[..., 1] * normals[..., 1, None]
-    )
+    curved = space.mesh.is_curved
+    normals = space.mesh.face_normals(qpost.quads_JGL) if curved else xp.asarray(space.mesh.normals)[:, :, None]
+    beta_n = beta_face[..., 0] * normals[..., 0] + beta_face[..., 1] * normals[..., 1]
     # Upwind-family policies (None, ScaledUpwind, "lax-friedrichs",
     # "conflict-averaged-upwind") use the same rule as ADR assembly:
     # factor * |beta.n|, with the conflict-averaged interior repair.
@@ -126,6 +134,13 @@ def _adr_postprocess_samples(
     tau_total = tau_adv + xp.asarray(tau_diff)
     if xp.any(~xp.isfinite(tau_total)):
         raise ValueError("ADR postprocessing stabilization must be finite")
+    if curved:
+        # Values on the parent triangles; the kernels only use the normal component of beta_face.
+        metric = volume_metric(space, qpost.Krf_quads)
+        beta_volume[metric.elements] = pull_back_velocity(beta_volume[metric.elements], metric)
+        face_trace = post_space.trace_space("bernstein")
+        beta_face = parent_face_values(beta_n, space, face_trace)[..., None] * space.mesh.normals[:, :, None]
+        tau_total = parent_face_values(tau_total, space, face_trace)
     return (
         xp.ascontiguousarray(beta_volume),
         xp.ascontiguousarray(beta_face),
@@ -400,6 +415,10 @@ def _postprocess_primal_from_total_flux(
     base_primal = np.ascontiguousarray(
         local_unknowns.reshape(space.mesh.num_tri, 3, space.el_dof)[:, 0]
     )
+    inverse = inverse_diffusion_values(sample_diffusion_tensor(diffusion, post))
+    if space.mesh.is_curved:
+        metric = volume_metric(space, qpost.Krf_quads)
+        inverse[metric.elements] = pull_back_inverse_diffusion(inverse[metric.elements], metric)
     coeffs = np.empty(post.shape, dtype=np.float64)
     solve_adr_primal_from_total_flux_postprocess_kernel(
         coeffs,
@@ -419,6 +438,7 @@ def _postprocess_primal_from_total_flux(
         beta_face,
         tau_total,
         cache.mean_base,
-        inverse_diffusion_values(sample_diffusion_tensor(diffusion, post)),
+        inverse,
+        *curved_mean_tables(space, post),
     )
     return post.field(coeffs, name="u_h_star")

@@ -24,6 +24,7 @@ from hybridge.mixed.postprocess.flux import (
 )
 from hybridge.mixed.local_numpy import split_diffusion_unknowns
 from hybridge.runtime.logging import _format_seconds, _timed_call, _verbosity_level
+from hybridge.solvers.diffusion_curved import require_curved_recovery
 from hybridge.mixed.postprocess.total_flux import (
     _postprocess_primal_from_total_flux,
     _postprocess_total_flux,
@@ -341,8 +342,7 @@ def solve_advection_diffusion_reaction_hdg(
     )
     if "raw-cuda" in (backend, reconstruction_backend) or postprocessing_backend == "cupy":
         require_affine(space.mesh, "the device path of the advection-diffusion-reaction solver")
-    if post_mode != "none":
-        require_affine(space.mesh, f"hdg_postprocess={post_mode!r}")
+    require_curved_recovery(space, post_mode != "none", flux_postprocess_space, postprocessing_backend)
     if (backend == "raw-cuda" and not opts.materialize_host_solution
             and postprocessing_backend == "numba" and post_mode != "none"):
         raise ValueError("materialize_host_solution=False requires CuPy ADR postprocessing; "

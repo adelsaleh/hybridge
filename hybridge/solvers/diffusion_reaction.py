@@ -15,7 +15,6 @@ fused trace assembly path in Numba.
 
 from __future__ import annotations
 
-from hybridge.core.mesh import require_affine
 
 from hybridge.runtime.precision import REAL_DTYPE
 
@@ -28,6 +27,7 @@ from typing import Any, Literal
 import numpy as np
 
 from hybridge.hdg import condensation as hdg_assembly
+from hybridge.solvers.diffusion_curved import CurvedDiffusionSystem, require_curved_support
 from hybridge.solvers.capabilities import (
     normalize_assembly_backend,
     normalize_solver_backend,
@@ -550,7 +550,6 @@ class DiffusionReactionHDGSolver:
             **option_overrides,
     ) -> None:
         """Initialize a reusable diffusion-reaction solver for one DG space."""
-        require_affine(space.mesh, "DiffusionReactionHDGSolver")
         self.space = space
         self.options = (options or DiffusionReactionHDGOptions()).with_overrides(**option_overrides)
         if options is None:
@@ -696,7 +695,8 @@ class DiffusionReactionHDGSolver:
         """Return whether a source update can reuse the assembled trace operator."""
         backend = "numpy" if self.options.assembly_backend == "auto" else str(self.options.assembly_backend)
         return (
-            bool(self.options.cache_device_matrix)
+            not self.mesh.is_curved
+            and bool(self.options.cache_device_matrix)
             and self.options.boundary_mode == "eliminate"
             and backend in {"numpy", "numba", "cupy", "raw-cuda"}
             and (backend != "raw-cuda" or _diffusion_is_identity(self.options.diffusion))
@@ -892,6 +892,10 @@ class DiffusionReactionHDGSolver:
             identity_diffusion=_diffusion_is_identity(options.diffusion),
             scalar_stabilization=np.isscalar(options.stabilization),
         )
+        require_curved_support(
+            self.space, backend=backend, boundary_mode=options.boundary_mode, trace_basis=trace_basis,
+            cache_local_factors=factor_policy, postprocess_mode="none",
+            flux_space=options.flux_postprocess_space, postprocessing_backend="none")
         from hybridge.mixed.raw_cuda.poisson import validate_block_size
         raw_block_size = (
             validate_block_size(options.raw_block_size, self.space.order)
@@ -914,7 +918,16 @@ class DiffusionReactionHDGSolver:
         )
         timings: dict[str, float] = {}
 
-        if backend == "numba":
+        if self.mesh.is_curved:
+            assembled = CurvedDiffusionSystem(
+                self.source, self.reaction, self.space, diffusion=options.diffusion,
+                stabilization=options.stabilization, trace_space=trace_space, backend=backend,
+            ).assemble(self.boundary_condition)
+            trace_system = full_trace_system = assembled.trace_system
+            reduction = assembled.reduction
+            timings.update(getattr(assembled, "timings", {}))
+
+        elif backend == "numba":
             source_input = _require_same_space_dg_field_for_backend(self.source, self.space, label="source", backend="numba")
             reaction_input = _require_same_space_dg_field_for_backend(self.reaction, self.space, label="reaction", backend="numba")
             if _diffusion_is_identity(options.diffusion):
@@ -1111,8 +1124,14 @@ class DiffusionReactionHDGSolver:
         try:
             options = self.options
             backend = normalize_assembly_backend(options.assembly_backend)
-            _validate_local_factor_cache_configuration(options, backend, stateful=True)
+            factor_policy = _validate_local_factor_cache_configuration(options, backend, stateful=True)
             postprocess_mode = _normalize_hdg_postprocess_mode(options.hdg_postprocess)
+            flux_space = _normalize_flux_postprocess_space(options.flux_postprocess_space)
+            require_curved_support(
+                self.space, backend=backend, boundary_mode=options.boundary_mode, trace_basis=normalize_trace_basis(options.trace_basis),
+                cache_local_factors=factor_policy, postprocess_mode=postprocess_mode,
+                flux_space=flux_space, postprocessing_backend=_resolve_diffusion_postprocessing_backend(
+                    backend, postprocess_mode, flux_space, options.postprocessing_backend))
             validate_diffusion_backend_configuration(
                 operation="solve",
                 assembly_backend=backend,
@@ -1142,6 +1161,7 @@ class DiffusionReactionHDGSolver:
                 result = self._solve_numpy_with_cached_operator()
             elif (
                 backend == "numba"
+                and not self.mesh.is_curved
                 and _diffusion_is_identity(self.options.diffusion)
                 and self.local_solver is None
                 and self.solve_rows is not None
@@ -1284,7 +1304,8 @@ class DiffusionReactionHDGSolver:
         options = self.options
         backend = "numpy" if options.assembly_backend == "auto" else str(options.assembly_backend)
         return (
-            options.cache_device_matrix
+            not self.mesh.is_curved
+            and options.cache_device_matrix
             and backend == "numpy"
             and options.boundary_mode == "eliminate"
             and self.local_solver is not None
@@ -1482,7 +1503,6 @@ def solve_diffusion_reaction_hdg(
     ``boundary_condition`` accepts a callable ``g(x, y)`` or a real scalar
     constant. Discrete field boundary inputs are rejected.
     """
-    require_affine(space.mesh, "solve_diffusion_reaction_hdg")
     boundary_condition = hdg_assembly.normalize_boundary_condition(boundary_condition)
     cache_policy = _normalize_local_factor_cache_policy(cache_local_factors)
     if cache_policy != "none":
@@ -1518,15 +1538,21 @@ def solve_diffusion_reaction_hdg(
         scalar_stabilization=np.isscalar(effective_stabilization),
         allow_raw_device_solve=False,
     )
+    require_curved_support(
+        space, backend=effective_backend, boundary_mode=boundary_mode, trace_basis=trace_basis,
+        cache_local_factors=cache_policy, postprocess_mode=postprocess_mode,
+        flux_space=flux_postprocess_space, postprocessing_backend=postprocessing_backend)
     total_start = time.perf_counter()
     verbosity = _verbosity_level(verbose)
     if verbosity:
         print("\n----- DG FEM Diffusion-Reaction HDG Solve -----")
     trace_space = space.trace_space(trace_basis)
+    curved = space.mesh.is_curved
     effective_boundary_mode = "eliminate" if effective_backend == "numba" else boundary_mode
     effective_scale_system = False if solver is not None and str(solver).lower() == "petsc" else scale_system
-    projected_numba_identity_diffusion = effective_backend == "numba" and _diffusion_is_identity(diffusion)
-    projected_numba_tensor_diffusion = effective_backend == "numba" and not _diffusion_is_identity(diffusion)
+    projected_numba = effective_backend == "numba" and not curved
+    projected_numba_identity_diffusion = projected_numba and _diffusion_is_identity(diffusion)
+    projected_numba_tensor_diffusion = projected_numba and not _diffusion_is_identity(diffusion)
     projected_numba_diffusion = projected_numba_identity_diffusion or projected_numba_tensor_diffusion
 
     def prepare_data():
@@ -1540,6 +1566,11 @@ def solve_diffusion_reaction_hdg(
         source_input = source
         reaction_input = reaction
         diffusion_inverse_input = None
+        if curved:
+            system = CurvedDiffusionSystem(
+                source, reaction, space, diffusion=diffusion, stabilization=effective_stabilization,
+                trace_space=trace_space, backend=effective_backend)
+            return tau, None, system, None, None
         if projected_numba_diffusion:
             source_input = _require_same_space_dg_field_for_backend(source, space, label="source", backend="numba")
             reaction_input = _require_same_space_dg_field_for_backend(reaction, space, label="reaction", backend="numba")
@@ -1608,7 +1639,7 @@ def solve_diffusion_reaction_hdg(
             )
         return local_solver
 
-    if projected_numba_diffusion:
+    if projected_numba_diffusion or curved:
         local_solver = None
         local_solver_time = 0.0
         element_boundary_mats = None
@@ -1628,6 +1659,8 @@ def solve_diffusion_reaction_hdg(
 
     def assemble_trace():
         """Assemble the condensed global diffusion trace system."""
+        if curved:
+            return source_for_backend.assemble(boundary_condition)
         if projected_numba_identity_diffusion:
             from hybridge.mixed.numba import (
                             assemble_projected_diffusion_trace_system_eliminated_numba,
@@ -1668,7 +1701,9 @@ def solve_diffusion_reaction_hdg(
         )
 
     trace_assembly_label = (
-        "assembling reduced global trace system (numba)"
+        f"assembling reduced trace system with curved elements ({effective_backend})"
+        if curved
+        else "assembling reduced global trace system (numba)"
         if projected_numba_identity_diffusion
         else "assembling reduced tensor trace system (numba)"
         if projected_numba_tensor_diffusion
@@ -1680,12 +1715,12 @@ def solve_diffusion_reaction_hdg(
         assemble_trace,
         multiline=_detailed_logging(verbosity),
     )
-    if effective_backend == "numba":
+    if effective_backend == "numba" or curved:
         numba_trace = trace_out
         trace_system = numba_trace.trace_system
         reduction = numba_trace.reduction
         boundary_elimination = 0.0
-        if _detailed_logging(verbosity):
+        if _detailed_logging(verbosity) and effective_backend == "numba":
             timings = numba_trace.timings
             print(
                 "  numba diffusion trace assembly timings: "
@@ -1788,7 +1823,9 @@ def solve_diffusion_reaction_hdg(
 
     def reconstruct():
         """Recover local mixed fields from the solved trace coefficients."""
-        if projected_numba_identity_diffusion:
+        if curved:
+            unknowns = source_for_backend.reconstruct(trace)
+        elif projected_numba_identity_diffusion:
             from hybridge.mixed.numba import (
                             reconstruct_projected_diffusion_local_unknowns_numba,
                         )
