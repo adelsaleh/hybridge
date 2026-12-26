@@ -6,6 +6,8 @@ sampling operator evaluates changing coefficients with cuSPARSE on the device.
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 from dataclasses import dataclass
 
 import numpy as np
@@ -67,6 +69,7 @@ class RasterGeometry:
         Connectivity, basis evaluation and host/device sampling are shared
         with Cartesian rendering. No interpolation across DG faces is used.
         """
+        require_affine(mesh, "raster sampling")
         def point_locator():
             """Return Matplotlib's triangle finder for the mesh, which maps points to the index of the triangle that holds them (-1 outside)."""
             from matplotlib.tri import Triangulation
@@ -159,6 +162,7 @@ class RasterGeometry:
 
     def mesh_lines(self, mesh):
         """Static line coordinates in Holoviz's normalized top-left view."""
+        require_affine(mesh, "raster mesh lines")
         triangles = np.asarray(mesh.triangles)
         edges = np.concatenate((triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]))
         edges = np.unique(np.sort(edges, axis=1), axis=0)

@@ -124,6 +124,9 @@ def add_matplotlib_mesh(ax, mesh, *, color="black", linewidth=0.65, alpha=0.55, 
     import numpy as np
     import matplotlib.tri as mtri
 
+    from hybridge.core.mesh import require_affine
+
+    require_affine(mesh, "the mesh overlay")
     nodes = np.asarray(mesh.node_coords)
     triangles = np.asarray(mesh.triangles)
     if nodes.ndim != 2 or nodes.shape[1] != 2 or not np.isfinite(nodes).all():

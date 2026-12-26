@@ -150,7 +150,10 @@ def _single_valued_normal_flux(law, space, trace_space, xp):
     second = slots[interior, 1]
     same = orientations[first[interior]] == orientations[second]
     points = _side_points(space, trace_space, xp)
-    normals = _mesh_normals(space, xp).reshape(3 * num_tri, 2)
+    if xp is np and mesh.is_curved:
+        normals = mesh.face_normals(trace_space.quads).reshape(3 * num_tri, -1, 2)
+    else:
+        normals = _mesh_normals(space, xp).reshape(3 * num_tri, 1, 2)
     first_device = xp.asarray(first)
     owned = points[first_device]
     bx, by = law(owned[..., 0], owned[..., 1])
@@ -158,7 +161,7 @@ def _single_valued_normal_flux(law, space, trace_space, xp):
     bx = _broadcast(bx, shape, xp)
     by = _broadcast(by, shape, xp)
     own_normals = normals[first_device]
-    flux_first = bx * own_normals[:, 0, None] + by * own_normals[:, 1, None]
+    flux_first = bx * own_normals[..., 0] + by * own_normals[..., 1]
     flux = xp.empty((3 * num_tri, points.shape[1]), dtype=REAL_DTYPE)
     flux[first_device] = flux_first
     if second.size:
@@ -252,7 +255,7 @@ class QuadratureScalar:
             from hybridge.core.device import as_cupy_space
             cspace = as_cupy_space(self.space, device=int(self.volume.device.id))
             return (self.volume @ cspace.quad_data.weighted_phi) * cspace.mesh.aff_jacs[:, None]
-        moments = self.volume @ self.space.quad_data.weighted_phi
+        moments = self.space.parent_values(self.volume) @ self.space.quad_data.weighted_phi
         return np.ascontiguousarray(moments * self.space.mesh.aff_jacs[:, None])
 
     def l2_squared(self) -> float:
@@ -261,7 +264,8 @@ class QuadratureScalar:
         if self.on_device:
             from hybridge.core.device import as_cupy_space
             space = as_cupy_space(space, device=int(self.volume.device.id))
-        return float((self.volume**2 @ space.quad_data.Krf_w) @ space.mesh.aff_jacs)
+            return float((self.volume**2 @ space.quad_data.Krf_w) @ space.mesh.aff_jacs)
+        return float((space.parent_values(self.volume**2) @ space.quad_data.Krf_w) @ space.mesh.aff_jacs)
 
     def project(self, *, name: str | None = None):
         """Return the DG field of ``space`` with the same moments (element L2 projection), same residency."""
@@ -396,8 +400,11 @@ class QuadratureVectorField:
         num_tri = space.mesh.num_tri
         faces = [xp.asarray(field_values_at_ref(component, reference.reshape(-1, 2), device=device))
                  .reshape(num_tri, nqf, 3).transpose(0, 2, 1) for component in beta.components]
-        normals = _mesh_normals(space, xp)
-        normal_flux = faces[0] * normals[:, :, 0, None] + faces[1] * normals[:, :, 1, None]
+        if xp is np and space.mesh.is_curved:
+            normals = space.mesh.face_normals(trace_space.quads)
+        else:
+            normals = _mesh_normals(space, xp)[:, :, None]
+        normal_flux = faces[0] * normals[..., 0] + faces[1] * normals[..., 1]
         return cls(space, trace_space, volume, normal_flux, single_valued=False,
                    name=getattr(beta, "name", "beta_h") if name is None else name)
 

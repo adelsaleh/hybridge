@@ -225,6 +225,8 @@ def trace_linear_combination(terms):
 
 def _edge_points(mesh, points_1d, xp):
     """Map reference edge coordinates to every physical mesh edge."""
+    if xp is np:
+        return mesh.edge_points(points_1d)
     edge_vertices = mesh.node_coords[mesh.edges]
     return 0.5 * (
         (1.0 - points_1d)[None, :, None] * edge_vertices[:, 0:1, :]

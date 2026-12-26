@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import time
 from dataclasses import dataclass, fields, replace
 from typing import Any, Literal
@@ -305,6 +307,7 @@ def solve_advection_diffusion_reaction_hdg(
     :class:`AdvectionDiffusionReactionHDGSolver` (raw-CUDA static data and
     persistent AMGX solvers); one-shot calls leave it ``None``.
     """
+    require_affine(space.mesh, "solve_advection_diffusion_reaction_hdg")
     opts = (options or AdvectionDiffusionReactionHDGOptions()).with_overrides(**option_overrides)
     backend = str(opts.assembly_backend).lower().replace("_", "-")
     if backend not in {"numpy", "numba", "raw-cuda"}:
@@ -699,6 +702,7 @@ class AdvectionDiffusionReactionHDGSolver:
             **option_overrides,
     ):
         """Initialize the reusable solver and optional complete problem bundle."""
+        require_affine(space.mesh, "AdvectionDiffusionReactionHDGSolver")
         self.space = space
         self.options = (options or AdvectionDiffusionReactionHDGOptions()).with_overrides(
             **option_overrides

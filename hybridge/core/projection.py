@@ -19,6 +19,27 @@ def _call_with_optional_parameters(func: Callable, x: np.ndarray, y: np.ndarray,
     return func(x, y, parameters)
 
 
+def project_values(space: DGSpace, values: np.ndarray, integration_space: DGSpace) -> np.ndarray:
+    """Return the L2 projection into ``space`` of values at the points of another space.
+
+    ``values`` are given at the volume quadrature points of
+    ``integration_space``, whose rule integrates both the moments and, on
+    curved elements, the mass matrices. Functions of ``space`` are therefore
+    reproduced exactly.
+    """
+    basis_values = space.basis_at(integration_space.quad_data.Krf_quads)
+    weighted_basis = basis_values * integration_space.quad_data.Krf_w[:, None]
+    moments = integration_space.parent_values(values) @ weighted_basis
+    coefficients = moments @ space.quad_data.MKrf_inv
+    if not space.mesh.is_curved:
+        return coefficients
+    elements = space.mesh.geometry.elements
+    ratio = space.mesh.geometry.jacobian_ratio(integration_space.quad_data.Krf_quads)
+    mass = np.einsum("kq,qi,qj->kij", ratio, weighted_basis, basis_values, optimize=True)
+    coefficients[elements] = np.linalg.solve(mass, moments[elements][..., None])[..., 0]
+    return coefficients
+
+
 def dg_project(
         func: Callable,
         space: DGSpace,
@@ -72,8 +93,12 @@ def dg_project(
         parameters,
     )
     values = _normalize_callable_values(raw, space.mesh.num_tri, reference_points.shape[0])
-    rhs = values @ (basis_values * integration_space.quad_data.Krf_w[:, None])
-    coeffs = np.ascontiguousarray(rhs @ space.quad_data.MKrf_inv, dtype=REAL_DTYPE)
+    if space.mesh.is_curved:
+        coeffs = project_values(space, values, integration_space)
+    else:
+        rhs = values @ (basis_values * integration_space.quad_data.Krf_w[:, None])
+        coeffs = rhs @ space.quad_data.MKrf_inv
+    coeffs = np.ascontiguousarray(coeffs, dtype=REAL_DTYPE)
 
     if verbose:
         print(time.perf_counter() - start)
@@ -240,8 +265,8 @@ def project_quadrature_values(space: DGSpace, values: np.ndarray, *, name: str) 
     expected = (space.mesh.num_tri, space.quad_data.Krf_w.shape[0])
     if values.shape != expected:
         raise ValueError(f"values must have shape {expected}; got {values.shape}")
-    rhs = values @ space.quad_data.weighted_phi
-    coeffs = rhs @ space.quad_data.MKrf_inv
+    rhs = space.parent_values(values) @ space.quad_data.weighted_phi
+    coeffs = space.solve_reference_mass(rhs)
     return space.field(np.ascontiguousarray(coeffs), name=name)
 
 
@@ -265,7 +290,7 @@ def field_from_moments(space: DGSpace, moments: np.ndarray, *, name: str) -> DGF
             cspace = as_cupy_space(space, device=device)
             coeffs = (moments / cspace.mesh.aff_jacs[:, None]) @ cspace.quad_data.MKrf_inv
             return field_from_cupy_coefficients(cspace, coeffs, name=name)
-    coeffs = (moments / space.mesh.aff_jacs[:, None]) @ space.quad_data.MKrf_inv
+    coeffs = space.solve_reference_mass(moments / space.mesh.aff_jacs[:, None])
     return space.field(np.ascontiguousarray(coeffs), name=name)
 
 
@@ -280,7 +305,7 @@ def scalar_moments_from_values(space: DGSpace, values: np.ndarray) -> np.ndarray
     expected = (space.mesh.num_tri, space.quad_data.Krf_w.shape[0])
     if values.shape != expected:
         raise ValueError(f"values must have shape {expected}; got {values.shape}")
-    rhs = values @ space.quad_data.weighted_phi
+    rhs = space.parent_values(values) @ space.quad_data.weighted_phi
     rhs *= space.mesh.aff_jacs[:, None]
     return np.ascontiguousarray(rhs)
 
@@ -291,6 +316,7 @@ def mass_from_values(space: DGSpace, values: np.ndarray) -> float:
     expected = (space.mesh.num_tri, space.quad_data.Krf_w.shape[0])
     if values.shape != expected:
         raise ValueError(f"values must have shape {expected}; got {values.shape}")
+    values = space.parent_values(values)
     return float(np.einsum("K,Kq,q->", space.mesh.aff_jacs, values, space.quad_data.Krf_w, optimize=True))
 
 
@@ -300,7 +326,8 @@ def l2_from_values(space: DGSpace, values: np.ndarray) -> float:
     expected = (space.mesh.num_tri, space.quad_data.Krf_w.shape[0])
     if values.shape != expected:
         raise ValueError(f"values must have shape {expected}; got {values.shape}")
-    integral = np.einsum("K,Kq,q->", space.mesh.aff_jacs, values * values, space.quad_data.Krf_w, optimize=True)
+    squared = space.parent_values(values * values)
+    integral = np.einsum("K,Kq,q->", space.mesh.aff_jacs, squared, space.quad_data.Krf_w, optimize=True)
     return float(np.sqrt(integral))
 
 
@@ -312,5 +339,6 @@ __all__ = [
     "project_callable",
     "project_dg_fields",
     "project_quadrature_values",
+    "project_values",
     "scalar_moments_from_values",
 ]

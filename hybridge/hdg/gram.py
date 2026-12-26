@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import time
 from dataclasses import dataclass
 
@@ -698,6 +700,7 @@ class ScalarHDGGram:
                  include_boundary: bool = True, chunk_size: int = 16384,
                  backend: str = "host"):
         """Cache small reference Gram blocks and geometry on the chosen backend."""
+        require_affine(space.mesh, "ScalarHDGGram")
         if chunk_size < 1:
             raise ValueError("chunk_size must be positive")
         if backend not in {"host", "device"}:
@@ -800,6 +803,7 @@ def assemble_hdg_gram(space: DGSpace, *, sigma: float = 10.0, jump_weight: str =
     Boundary trace degrees of freedom are eliminated, so ``uhat`` contains
     only interior-edge trace coefficients.
     """
+    require_affine(space.mesh, "assemble_hdg_gram")
     mesh = space.mesh
     q = space.quad_data
     tau = _face_jump_weight(space, sigma, jump_weight)
@@ -887,6 +891,7 @@ def build_condensed_hdg_gram_inverse(
         verify_residual: bool = True,
 ) -> CondensedHDGGramInverse:
     """Build a memory-light static-condensed inverse for HDG Gram dual norms."""
+    require_affine(space.mesh, "build_condensed_hdg_gram_inverse")
     start = time.perf_counter()
     mesh = space.mesh
     q = space.quad_data
@@ -998,6 +1003,7 @@ def build_flux_jump_gram_inverse(
     It is a named wrapper around :func:`build_condensed_hdg_gram_inverse` with
     unit face-jump weights.
     """
+    require_affine(space.mesh, "build_flux_jump_gram_inverse")
     return build_condensed_hdg_gram_inverse(
         space,
         sigma=1.0,

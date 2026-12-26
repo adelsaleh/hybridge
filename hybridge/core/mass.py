@@ -44,6 +44,16 @@ def _accumulate_local_matrix(out: np.ndarray, term: np.ndarray, scale: float) ->
     return out
 
 
+def constant_mass(space: DGSpace, value: float) -> np.ndarray:
+    r"""Return :math:`c\int_K\phi_i\phi_j\,dx` for a constant ``c`` on every element."""
+    mass = float(value) * space.mesh.aff_jacs[:, None, None] * space.quad_data.MKrf[None, :, :]
+    geometry = space.mesh.geometry
+    if geometry is not None:
+        scale = float(value) * space.mesh.aff_jacs[geometry.elements, None, None]
+        mass[geometry.elements] = scale * space.curved_reference_mass()
+    return mass
+
+
 def _assemble_weighted_mass_from_values(weight_values: np.ndarray, space: DGSpace) -> np.ndarray:
     r"""Assemble :math:`\int_K w\phi_i\phi_j\,dx` from quadrature weights."""
     result = np.empty(_local_matrix_shape(space), dtype=REAL_DTYPE)
@@ -64,7 +74,7 @@ def set_weighted_mass_from_values(out: np.ndarray, weight_values: np.ndarray, sp
             "weight_values must have shape "
             f"({space.mesh.num_tri}, {space.quad_data.Krf_w.shape[0]}); got {values.shape}"
         )
-    scaled_values = np.array(values, copy=True)
+    scaled_values = np.array(space.parent_values(values), copy=True)
     scaled_values *= space.mesh.aff_jacs[:, None]
     np.matmul(scaled_values, space.quad_data.weighted_phi_phi_flat, out=out.reshape(space.mesh.num_tri, -1))
     return out
@@ -131,9 +141,9 @@ def set_mass_from_field(out: np.ndarray, test_space: DGSpace, field: DGField) ->
     test_space.assert_same_mesh(field.space)
     constant_value = field.constant_value
     if constant_value is not None:
-        out[:] = constant_value * test_space.mesh.aff_jacs[:, None, None] * test_space.quad_data.MKrf[None, :, :]
+        out[:] = constant_mass(test_space, constant_value)
         return out
-    if field.space is test_space:
+    if field.space is test_space and not test_space.mesh.is_curved:
         np.matmul(
             field.coeffs,
             test_space.quad_data.weighted_triple_phi_flat,
@@ -170,7 +180,7 @@ def set_reaction_mass(out: np.ndarray, reaction, space: DGSpace) -> np.ndarray:
     """
     out = _require_local_matrix_out(out, space)
     if np.isscalar(reaction):
-        out[:] = float(reaction) * space.mesh.aff_jacs[:, None, None] * space.quad_data.MKrf[None, :, :]
+        out[:] = constant_mass(space, reaction)
         return out
     if isinstance(reaction, DGField):
         reaction.space.assert_same_mesh(space)
@@ -179,7 +189,7 @@ def set_reaction_mass(out: np.ndarray, reaction, space: DGSpace) -> np.ndarray:
             return out
         constant_value = reaction.constant_value
         if constant_value is not None:
-            out[:] = constant_value * space.mesh.aff_jacs[:, None, None] * space.quad_data.MKrf[None, :, :]
+            out[:] = constant_mass(space, constant_value)
             return out
         return set_mass_from_field(out, space, reaction)
     if callable(reaction):

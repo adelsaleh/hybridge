@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import time
 from hybridge.runtime.precision import REAL_DTYPE
 from dataclasses import dataclass
@@ -129,6 +131,7 @@ def _locate_points_in_mesh(
     a parallel numba kernel.  A second wider candidate search is used only for
     points missed by the first pass.
     """
+    require_affine(mesh, "point location")
     points = np.ascontiguousarray(np.asarray(points, dtype=np.float64))
     if points.ndim != 2 or points.shape[1] != 2:
         raise ValueError(f"points must have shape (num_points, 2); got {points.shape}")
@@ -319,6 +322,12 @@ def project_same_mesh_field(field: DGField, target: DGSpace, *, name: str | None
         return field if name == field.name else field.copy(name=name)
     if field.constant_value is not None:
         return target.constant(field.constant_value, name=name)
+    if target.mesh.is_curved and source.order > target.order:
+        # The projection to a lower degree depends on the element map.
+        from hybridge.core.projection import project_values
+
+        values = field.values_at_ref(source.quad_data.Krf_quads)
+        return target.field(project_values(target, values, source), name=name)
     cache = getattr(target, "_same_mesh_projection_cache", None)
     if cache is None:
         cache = target._same_mesh_projection_cache = {}

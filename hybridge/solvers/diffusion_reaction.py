@@ -15,6 +15,8 @@ fused trace assembly path in Numba.
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 from hybridge.runtime.precision import REAL_DTYPE
 
 import time
@@ -548,6 +550,7 @@ class DiffusionReactionHDGSolver:
             **option_overrides,
     ) -> None:
         """Initialize a reusable diffusion-reaction solver for one DG space."""
+        require_affine(space.mesh, "DiffusionReactionHDGSolver")
         self.space = space
         self.options = (options or DiffusionReactionHDGOptions()).with_overrides(**option_overrides)
         if options is None:
@@ -1479,6 +1482,7 @@ def solve_diffusion_reaction_hdg(
     ``boundary_condition`` accepts a callable ``g(x, y)`` or a real scalar
     constant. Discrete field boundary inputs are rejected.
     """
+    require_affine(space.mesh, "solve_diffusion_reaction_hdg")
     boundary_condition = hdg_assembly.normalize_boundary_condition(boundary_condition)
     cache_policy = _normalize_local_factor_cache_policy(cache_local_factors)
     if cache_policy != "none":

@@ -9,6 +9,7 @@ from typing import Callable, Literal
 
 import numpy as np
 
+from hybridge.core.mesh import require_affine
 from hybridge.core.quadrature import ReferenceElementData
 from hybridge.core.space import DGField, VectorDGField
 
@@ -150,6 +151,7 @@ def _evaluate_host(field, exact, *, volume_quad_1d, sample_resolution, include_s
     spatial = _weight_values(weight, mapped[:, :, 0], mapped[:, :, 1], np)
     if spatial is not None:
         squared = squared * spatial
+    squared = space.mesh.parent_values(squared, error_points)
     l2 = float(np.sqrt(np.einsum("K,Kq,q->", space.mesh.aff_jacs, squared, weights, optimize=True)))
     if sample_resolution is None:
         reference_points, sampled_numerical, sampled_exact = error_points, numerical_values, exact_values
@@ -306,6 +308,7 @@ def evaluate_vector_error(
     squared = difference * difference
     if spatial is not None:
         squared = squared * spatial[None]
+    squared = space.mesh.parent_values(squared, error_points)
     l2 = float(np.sqrt(np.einsum("K,dKq,q->", space.mesh.aff_jacs, squared, weights, optimize=True)))
 
     if sample_resolution is None:
@@ -544,7 +547,12 @@ def evaluate_trace_error(
         edge_weight = edge_weight * mask
 
     pointwise = None
+    if space.mesh.is_curved:
+        geometry = space.mesh.geometry
+        pointwise = np.ones((int(mesh.num_edg), int(quads.size)))
+        pointwise[geometry.edge_ids] = geometry.edge_scale(quads)
     if face_weight is not None:
+        require_affine(space.mesh, "face_weight in evaluate_trace_error")
         vertices = mesh.node_coords[mesh.edges]
         tangent = vertices[:, 1, :] - vertices[:, 0, :]
         length = xp.sqrt(xp.sum(tangent * tangent, axis=1))

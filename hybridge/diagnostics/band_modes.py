@@ -15,6 +15,8 @@ Host (SciPy) and device (CuPy) paths share the construction; one (2, M+1) downlo
 """
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import math
 import time
 
@@ -38,6 +40,7 @@ class _Tables:
 
     def __init__(self, space, coordinates, *, bins, order, max_mode, backend):
         """Build weighted angular-bin moments and Fourier phases on the selected backend."""
+        require_affine(space.mesh, "band-mode analysis")
         mapped = space.mapped_quads()
         k_count, q_count = mapped.shape[:2]
         theta, weight = coordinates(mapped[:, :, 0].ravel(), mapped[:, :, 1].ravel())
@@ -92,6 +95,7 @@ class BandModeSpectrum:
     def __init__(self, space, coordinates, *, max_mode=80, density_reference, potential_reference=None,
                  potential_space=None, backend="host", bins=2048, taylor_order=5, relative_threshold=1e-2):
         """Prepare density and optional potential spectra relative to the reference fields."""
+        require_affine(space.mesh, "band-mode analysis")
         if backend not in ("host", "device"):
             raise ValueError("backend must be 'host' or 'device'")
         if int(max_mode) < 1 or int(bins) < 16 or int(taylor_order) < 1:

@@ -56,7 +56,9 @@ class MatplotlibRasterPanels:
         self._closed = False
         if boundary_mesh is not None:
             from matplotlib.collections import LineCollection
+            from hybridge.core.mesh import require_affine
 
+            require_affine(boundary_mesh, "the boundary overlay")
             segments = boundary_mesh.node_coords[
                 boundary_mesh.edges[boundary_mesh.bnd_edges_inds]]
             for image in self.images:

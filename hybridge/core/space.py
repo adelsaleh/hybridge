@@ -300,9 +300,7 @@ class DGTraceSpace:
         t = self.interpolation_nodes if self.nodal else self.quads
         points = getattr(self, "_boundary_sample_points", None)
         if points is None:
-            edge_vertices = mesh.node_coords[mesh.edges[mesh.bnd_edges_inds]]
-            points = 0.5 * ((1-t)[None, :, None]*edge_vertices[:, :1]
-                            + (1+t)[None, :, None]*edge_vertices[:, 1:])
+            points = mesh.edge_points(t, mesh.bnd_edges_inds)
             object.__setattr__(self, "_boundary_sample_points", points)
         values = np.asarray(boundary_condition(points[:, :, 0], points[:, :, 1]), dtype=REAL_DTYPE)
         num_points = t.size
@@ -684,6 +682,54 @@ class DGSpace:
             )
         return self._mapped_quad_points
 
+    def parent_values(self, values: np.ndarray) -> np.ndarray:
+        """Multiply volume quadrature values by the volume ratio of curved elements.
+
+        See :meth:`hybridge.core.mesh.DGMesh.parent_values`; the ratio at this
+        space's quadrature points is cached.
+        """
+        geometry = self.mesh.geometry
+        if geometry is None:
+            return values
+        scaled = np.array(values, dtype=REAL_DTYPE, copy=True)
+        scaled[..., geometry.elements, :] *= self._curved_volume_ratio()
+        return scaled
+
+    def _curved_volume_ratio(self) -> np.ndarray:
+        """Volume ratio of the curved elements at the volume quadrature points."""
+        ratio = getattr(self, "_curved_ratio", None)
+        if ratio is None:
+            ratio = self.mesh.geometry.jacobian_ratio(self.quad_data.Krf_quads)
+            self._curved_ratio = ratio
+        return ratio
+
+    def curved_reference_mass(self) -> np.ndarray:
+        r"""Return :math:`\int_{\hat K} g\,\phi_i\phi_j` on the curved elements.
+
+        ``g`` is the volume ratio, so ``aff_jacs`` times this matrix is the
+        physical mass matrix. The shape is ``(num_curved, el_dof, el_dof)``.
+        """
+        ratio = self._curved_volume_ratio()
+        mass = ratio @ self.quad_data.weighted_phi_phi_flat
+        return mass.reshape(ratio.shape[0], self.el_dof, self.el_dof)
+
+    def solve_reference_mass(self, moments: np.ndarray) -> np.ndarray:
+        """Return the coefficients of reference moments of :meth:`parent_values`.
+
+        Affine elements use the reference mass matrix and curved elements their
+        own one, so the projection of every function of the space is exact.
+        """
+        coefficients = moments @ self.quad_data.MKrf_inv
+        geometry = self.mesh.geometry
+        if geometry is None:
+            return coefficients
+        inverse = getattr(self, "_curved_mass_inverse", None)
+        if inverse is None:
+            inverse = np.linalg.inv(self.curved_reference_mass())
+            self._curved_mass_inverse = inverse
+        coefficients[geometry.elements] = np.einsum("ki,kij->kj", moments[geometry.elements], inverse)
+        return coefficients
+
     def basis_at(self, reference_points: np.ndarray) -> np.ndarray:
         """Basis values at reference points with shape ``(num_points, el_dof)``.
 
@@ -788,8 +834,8 @@ class DGSpace:
             self.mesh.num_tri,
             self.quad_data.Krf_w.shape[0],
         )
-        rhs = values @ self.quad_data.weighted_phi
-        coeffs = rhs @ self.quad_data.MKrf_inv
+        rhs = self.parent_values(values) @ self.quad_data.weighted_phi
+        coeffs = self.solve_reference_mass(rhs)
         return self.field(coeffs, name=name, _coefficient_kind="projected")
 
     def vector_field(self, components, *, name: str = "u") -> "VectorDGField":
@@ -824,7 +870,7 @@ class DGSpace:
         return float(np.sqrt(np.einsum(
             "K,Kq,q->",
             self.mesh.aff_jacs,
-            difference * difference,
+            self.parent_values(difference * difference),
             self.quad_data.Krf_w,
             optimize=True,
         )))
@@ -1261,6 +1307,11 @@ class DGField:
             ref_grad,
             optimize=True,
         )
+        geometry = self.space.mesh.geometry
+        if geometry is not None:
+            jacobians = geometry.evaluate(reference_points)[1]
+            phys_grad[geometry.elements] = np.einsum(
+                "kqdr,kqd->kqr", np.linalg.inv(jacobians), ref_grad[geometry.elements])
         return phys_grad[:, :, 0], phys_grad[:, :, 1]
 
     def values_at_xy(self, points_xy: np.ndarray, *, missing=np.nan) -> np.ndarray:
@@ -1335,7 +1386,7 @@ class DGField:
                 np.einsum(
                     "K,Kq,q->",
                     self.space.mesh.aff_jacs,
-                    values * values,
+                    self.space.parent_values(values * values),
                     self.space.quad_data.Krf_w,
                     optimize=True,
                 )
@@ -1347,7 +1398,7 @@ class DGField:
         return float(np.einsum(
             "K,Kq,q->",
             self.space.mesh.aff_jacs,
-            self.values(),
+            self.space.parent_values(self.values()),
             self.space.quad_data.Krf_w,
             optimize=True,
         ))
@@ -1427,7 +1478,7 @@ class DGField:
         if self_constant is not None and other_constant is not None:
             return target.constant(self_constant * other_constant, name=result_name)
 
-        if target is self.space and other.space is self.space:
+        if target is self.space and other.space is self.space and not target.mesh.is_curved:
             q = self.space.quad_data
             weighted_mass = self.coeffs @ q.weighted_triple_phi_flat
             weighted_mass = weighted_mass.reshape(
@@ -1440,8 +1491,8 @@ class DGField:
             return self.space.field(coeffs, name=result_name, _coefficient_kind="projected")
 
         values = evaluate_product(self, other, target.quad_data.Krf_quads, reference=True)
-        rhs = values @ target.quad_data.weighted_phi
-        coeffs = rhs @ target.quad_data.MKrf_inv
+        rhs = target.parent_values(values) @ target.quad_data.weighted_phi
+        coeffs = target.solve_reference_mass(rhs)
         return target.field(coeffs, name=result_name, _coefficient_kind="projected")
 
     def multiply(
@@ -1893,7 +1944,7 @@ class VectorDGField:
         values = self.values()
         space = self.components[0].space
         return float(np.sqrt(np.einsum(
-            "K,dKq,q->", space.mesh.aff_jacs, values * values, space.quad_data.Krf_w, optimize=True,
+            "K,dKq,q->", space.mesh.aff_jacs, space.parent_values(values * values), space.quad_data.Krf_w, optimize=True,
         )))
 
     def l2_error(self, exact: Callable) -> float:
@@ -1931,7 +1982,7 @@ class VectorDGField:
         return float(np.sqrt(np.einsum(
             "K,dKq,q->",
             space.mesh.aff_jacs,
-            difference * difference,
+            space.parent_values(difference * difference),
             space.quad_data.Krf_w,
             optimize=True,
         )))

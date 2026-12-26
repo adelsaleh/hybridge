@@ -13,6 +13,8 @@ verified thread count), ``"direct"`` (host SciPy factorization, for small checks
 """
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +62,7 @@ class CGPoissonSolver:
     def __init__(self, space: DGSpace, *, boundary_condition: Callable | None = None,
                  options: CGPoissonOptions | None = None, flux_space: DGSpace | None = None) -> None:
         """Configure source and flux spaces, boundary data and reusable solver state."""
+        require_affine(space.mesh, "CGPoissonSolver")
         self.space = space
         self.options = options or CGPoissonOptions()
         self.degree = int(self.options.degree or space.order + 1)

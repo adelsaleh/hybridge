@@ -29,6 +29,8 @@ guiding-center scripts.
 """
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import weakref
 from dataclasses import dataclass
 from typing import Callable
@@ -253,6 +255,7 @@ class ContinuousLagrangeSpace:
 
     def __init__(self, mesh: DGMesh, degree: int) -> None:
         """Build continuous nodal numbering, reference tables and empty device caches."""
+        require_affine(mesh, "ContinuousLagrangeSpace")
         mesh = as_dg_mesh(mesh)
         k = int(degree)
         if k < 1:

@@ -22,6 +22,8 @@ import time
 
 import numpy as np
 
+from hybridge.core.curved_geometry import CurvedEdges, CurvedGeometry
+from hybridge.core.curves import CircleCurve, EllipseCurve
 from hybridge.runtime.threads import for_element_chunks
 
 
@@ -302,6 +304,12 @@ class DGMesh:
         Physical vertex coordinates with shape ``(num_nodes, 2)``.
     triangles
         Element-to-node connectivity with shape ``(num_elements, 3)``.
+    curved_edges
+        Optional :class:`~hybridge.core.curved_geometry.CurvedEdges`. The
+        elements that own one of these edges follow its curve; ``geometry``
+        holds their maps. All affine arrays then describe the straight parent
+        triangles, and code that needs affine elements calls
+        :func:`require_affine`.
 
     Notes
     -----
@@ -316,6 +324,8 @@ class DGMesh:
 
     node_coords: np.ndarray
     triangles: np.ndarray
+    curved_edges: CurvedEdges | None = None
+    geometry: CurvedGeometry | None = field(init=False, default=None)
     edges: np.ndarray = field(init=False)
     loc2glob_edge: np.ndarray = field(init=False)
     loc2oriented_ref_face: np.ndarray = field(init=False)
@@ -386,11 +396,18 @@ class DGMesh:
         object.__setattr__(self, "normals", normals)
         object.__setattr__(self, "jacs_el_fc", face_jacs)
         object.__setattr__(self, "h", self._compute_h())
+        if self.curved_edges is not None and self.curved_edges.size:
+            object.__setattr__(self, "geometry", CurvedGeometry(self, self.curved_edges))
 
     @classmethod
-    def from_arrays(cls, node_coords, triangles) -> "DGMesh":
+    def from_arrays(cls, node_coords, triangles, curved_edges: CurvedEdges | None = None) -> "DGMesh":
         """Build a mesh from raw arrays."""
-        return cls(node_coords, triangles)
+        return cls(node_coords, triangles, curved_edges)
+
+    @property
+    def is_curved(self) -> bool:
+        """Whether some elements follow boundary curves."""
+        return self.geometry is not None
 
     @property
     def triangulation(self) -> "DGMesh":
@@ -578,7 +595,49 @@ class DGMesh:
                 out += vectors[:, row, None]
 
         for_element_chunks(map_chunk, self.num_tri)
+        if self.geometry is not None:
+            mapped[self.geometry.elements] = self.geometry.map_points(points)
         return mapped
+
+    def parent_values(self, values: np.ndarray, reference_points: np.ndarray) -> np.ndarray:
+        r"""Multiply point values by the volume ratio of the curved elements.
+
+        ``values`` has shape ``(..., num_elements, num_points)``. The integral
+        of a function over element ``K`` is ``aff_jacs[K]`` times the reference
+        integral of its parent values. Affine meshes return ``values`` itself.
+        """
+        if self.geometry is None:
+            return values
+        scaled = np.array(values, dtype=REAL_DTYPE, copy=True)
+        scaled[..., self.geometry.elements, :] *= self.geometry.jacobian_ratio(reference_points)
+        return scaled
+
+    def edge_points(self, t: np.ndarray, edge_ids: np.ndarray | None = None) -> np.ndarray:
+        """Return points ``(num_edges, num_points, 2)`` on mesh edges.
+
+        ``t`` runs from -1 to 1 in the direction of :attr:`edges`. Curved edges
+        return points of their curve.
+        """
+        t = np.asarray(t, dtype=REAL_DTYPE)
+        ids = np.arange(self.num_edg) if edge_ids is None else np.asarray(edge_ids, dtype=np.int64)
+        vertices = self.node_coords[self.edges[ids]]
+        points = 0.5 * ((1-t)[None, :, None]*vertices[:, :1] + (1+t)[None, :, None]*vertices[:, 1:])
+        if self.geometry is not None:
+            slots = self.geometry.edge_slot[ids]
+            curved = slots >= 0
+            points[curved] = self.geometry.evaluate_edges(t)[0][slots[curved]]
+        return points
+
+    def face_normals(self, t: np.ndarray) -> np.ndarray:
+        """Return the outward unit normals ``(num_elements, 3, num_points, 2)`` on the faces.
+
+        ``t`` runs from -1 to 1 in the direction of each element's own faces.
+        """
+        t = np.asarray(t, dtype=REAL_DTYPE)
+        normals = np.repeat(self.normals[:, :, None], t.size, axis=2)
+        if self.geometry is not None:
+            normals[self.geometry.elements] = self.geometry.face_normals(t)
+        return normals
 
     def flatten_mapped_reference_points(self, reference_points: np.ndarray) -> np.ndarray:
         """Return mapped reference points as ``(num_elements*num_points, 2)``."""
@@ -586,6 +645,7 @@ class DGMesh:
 
     def physical_to_reference(self, points_xy: np.ndarray, element_indices: np.ndarray) -> np.ndarray:
         """Map physical points to reference coordinates in selected elements."""
+        require_affine(self, "DGMesh.physical_to_reference")
         points = np.asarray(points_xy, dtype=REAL_DTYPE)
         elements = np.asarray(element_indices, dtype=np.int64)
         if points.ndim != 2 or points.shape[1] != 2:
@@ -595,6 +655,97 @@ class DGMesh:
         delta = points - self.aff_vecs[elements]
         xi = np.einsum("Krc,Kc->Kr", self.inv_aff_mats[elements], delta, optimize=True)
         return np.ascontiguousarray(xi, dtype=REAL_DTYPE)
+
+
+def require_affine(mesh: DGMesh, what: str) -> None:
+    """Raise ``NotImplementedError`` if ``mesh`` has curved elements.
+
+    Code that uses one Jacobian matrix or one normal per element calls this, so
+    that a curved mesh never returns the result of its straight parent.
+    """
+    if getattr(mesh, "geometry", None) is not None:
+        raise NotImplementedError(
+            f"{what} does not support curved elements; build the mesh without curved edges")
+
+
+def follow_curves(mesh: DGMesh, curves, *, interior: bool = False, tolerance: float = 1.0e-8) -> DGMesh:
+    """Return ``mesh`` with the edges along ``curves`` turned into curved edges.
+
+    Parameters
+    ----------
+    mesh
+        Straight-sided mesh whose vertices lie on the curves up to ``tolerance``.
+    curves
+        Curves of :mod:`hybridge.core.curves`.
+    interior
+        Also follow the curves inside the mesh, not only on its boundary.
+    tolerance
+        Largest distance of a vertex from a curve, relative to the size of the
+        curve. These vertices are moved onto the curve.
+
+    Notes
+    -----
+    A triangle with two edges on one smooth curve has a flat angle between
+    them and no invertible map. Its third edge is replaced by the other
+    diagonal of the quadrilateral that it forms with its neighbour.
+    """
+    require_affine(mesh, "follow_curves")
+    curves = tuple(curves)
+    nodes = np.array(mesh.node_coords, copy=True)
+    candidates = np.arange(nodes.shape[0]) if interior else np.unique(mesh.edges[mesh.bnd_edges_inds])
+    for curve in curves:
+        on_curve = curve.point(curve.parameter(nodes[candidates]))
+        close = np.linalg.norm(on_curve - nodes[candidates], axis=1) <= tolerance * curve.scale
+        nodes[candidates[close]] = on_curve[close]
+    moved = DGMesh(nodes, mesh.triangles)
+
+    def along(current):
+        """Find the edges of the current triangulation that run along the curves."""
+        edges = current.edges if interior else current.edges[current.bnd_edges_inds]
+        return CurvedEdges.along(curves, current.node_coords, edges)
+
+    curved_edges = along(moved)
+    triangles = _split_flat_corners(moved, curved_edges)
+    if triangles is not None:
+        moved = DGMesh(nodes, triangles)
+        curved_edges = along(moved)
+    if curved_edges.size == 0:
+        raise ValueError("no edge of the mesh runs along the given curves")
+    return DGMesh(nodes, moved.triangles, curved_edges)
+
+
+def _split_flat_corners(mesh: DGMesh, curved_edges: CurvedEdges) -> np.ndarray | None:
+    """Flip the third edge of triangles with two edges on the same curve.
+
+    Returns the new triangles, or ``None`` if there is no such triangle.
+    """
+    curve_of_edge = np.full(mesh.num_edg, -1, dtype=np.int64)
+    lookup = {tuple(pair): index for index, pair in enumerate(np.sort(mesh.edges, axis=1).tolist())}
+    for pair, curve in zip(np.sort(curved_edges.vertices, axis=1).tolist(), curved_edges.curve_ids):
+        curve_of_edge[lookup[tuple(pair)]] = curve
+    face_curves = curve_of_edge[mesh.loc2glob_edge]
+    same = np.stack([(face_curves[:, f] >= 0) & (face_curves[:, f] == face_curves[:, (f + 1) % 3])
+                     for f in range(3)], axis=1)
+    flat = np.flatnonzero(np.any(same, axis=1))
+    if flat.size == 0:
+        return None
+    triangles = np.array(mesh.triangles, copy=True)
+    touched: set[int] = set()
+    for element in flat.tolist():
+        face = int(np.argmax(same[element]))
+        start, corner, stop = (int(triangles[element, (face + k) % 3]) for k in range(3))
+        edge = int(mesh.loc2glob_edge[element, (face + 2) % 3])
+        if edge not in mesh.edge_to_elements:
+            continue
+        first, second = mesh.edge_to_elements[edge]
+        neighbour = second if first == element else first
+        if element in touched or neighbour in touched:
+            continue
+        opposite = int(np.setdiff1d(triangles[neighbour], (start, stop))[0])
+        triangles[element] = (start, corner, opposite)
+        triangles[neighbour] = (corner, stop, opposite)
+        touched.update((element, neighbour))
+    return triangles
 
 
 def as_dg_mesh(mesh: DGMesh) -> DGMesh:
@@ -981,6 +1132,7 @@ def gmsh_disc_mesh(
         center: tuple[float, float] = (0.0, 0.0),
         radius: float = 1.0,
         radius_y: float | None = None,
+        curved: bool = False,
         verbosity: int = 0,
         algorithm: int | None = None,
         write_path: str | None = None,
@@ -990,6 +1142,10 @@ def gmsh_disc_mesh(
         log_cache: bool = True,
 ) -> DGMesh:
     """Generate an unstructured triangular disk/ellipse mesh with Gmsh.
+
+    With ``curved=True`` the wall elements follow the circle or ellipse
+    exactly; otherwise the domain is the polygon through the wall vertices.
+    Both use the same cached triangulation.
 
     Generated meshes are cached by default under
     ``.cache/hybridge/meshes`` using the geometry parameters, ``mesh_size``, and
@@ -1001,7 +1157,7 @@ def gmsh_disc_mesh(
         """Create the elliptical Gmsh surface and return its tag."""
         return gmsh.model.occ.addDisk(float(center[0]), float(center[1]), 0.0, float(radius), ry)
 
-    return _generate_gmsh_mesh(
+    mesh = _generate_gmsh_mesh(
         "disc",
         mesh_size,
         build,
@@ -1019,6 +1175,10 @@ def gmsh_disc_mesh(
         num_threads=num_threads,
         log_cache=log_cache,
     )
+    if not curved:
+        return mesh
+    wall = CircleCurve(center, radius) if ry == float(radius) else EllipseCurve(center, (radius, ry))
+    return follow_curves(mesh, [wall])
 
 
 def gmsh_annulus_mesh(
@@ -1031,6 +1191,7 @@ def gmsh_annulus_mesh(
         band: tuple[float, float] | None = None,
         band_mesh_size: float | None = None,
         band_grading: float = 0.25,
+        curved: bool = False,
         verbosity: int = 0,
         algorithm: int | None = None,
         write_path: str | None = None,
@@ -1040,6 +1201,9 @@ def gmsh_annulus_mesh(
         log_cache: bool = True,
 ) -> DGMesh:
     """Generate a disk or annulus mesh conforming to concentric circles.
+
+    With ``curved=True`` the walls and the interface circles are followed
+    exactly by curved elements.
 
     ``inner_radius > 0`` removes a concentric disk (an inner wall). Every
     radius in ``interface_radii`` is embedded as a mesh curve, so no element
@@ -1092,7 +1256,7 @@ def gmsh_annulus_mesh(
             gmsh.model.mesh.field.setAsBackgroundMesh(field)
         return [tag for dim, tag in objects if dim == 2]
 
-    return _generate_gmsh_mesh(
+    mesh = _generate_gmsh_mesh(
         "annulus",
         mesh_size,
         build,
@@ -1114,6 +1278,10 @@ def gmsh_annulus_mesh(
         num_threads=num_threads,
         log_cache=log_cache,
     )
+    if not curved:
+        return mesh
+    circles = [CircleCurve((cx, cy), radius) for radius in (inner, *radii, outer) if radius > 0.0]
+    return follow_curves(mesh, circles, interior=bool(radii))
 
 
 def vane_anode_corners(

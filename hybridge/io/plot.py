@@ -438,6 +438,9 @@ def refined_sample_polydata(
 
 def coarse_mesh_polydata(mesh: DGMesh):
     """Build a wireframe-ready :class:`pyvista.PolyData` from a :class:`DGMesh`."""
+    from hybridge.core.mesh import require_affine
+
+    require_affine(mesh, "the wireframe mesh")
     pv = _require_pyvista()
     points = np.zeros((mesh.node_coords.shape[0], 3), dtype=np.float64)
     points[:, :2] = mesh.node_coords

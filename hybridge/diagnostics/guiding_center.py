@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import numpy as np
 from hybridge.core.space import DGField, VectorDGField
 from typing import Literal
@@ -101,6 +103,7 @@ def azimuthal_mode_diagnostics(
     Device equilibrium and density must use the same DGSpace. ``host`` permits
     explicit host materialization, matching the other diagnostic helpers.
     """
+    require_affine(field.space.mesh, "azimuthal_mode_diagnostics")
     normalized = str(backend).lower()
     if normalized not in {"auto", "host", "device"}:
         raise ValueError("backend must be 'auto', 'host', or 'device'")
@@ -157,6 +160,7 @@ class ScalarPositivityDiagnostics:
 
         The tables live in the host or device workspace selected by ``backend``.
         """
+        require_affine(space.mesh, "ScalarPositivityDiagnostics")
         from hybridge.transport.residual import HDGTraceWorkspace
         from hybridge.core.basis import evaluate_bernstein_basis
 
@@ -248,6 +252,7 @@ def guiding_center_field_diagnostics(
     space, and downloads one compact scalar vector.  It therefore avoids
     materializing full field/quadrature tables on the host.
     """
+    require_affine(density.space.mesh, "guiding_center_field_diagnostics")
     if not isinstance(density, DGField) or not isinstance(potential, DGField):
         raise TypeError("density and potential must be DGField instances")
     if not isinstance(flux, VectorDGField):
@@ -416,6 +421,7 @@ def transport_velocity_diagnostics(
     Device fields stay resident; only the final scalar reductions are copied
     to the host. These diagnostics do not alter the velocity or its fluxes.
     """
+    require_affine(velocity.components[0].space.mesh, "transport_velocity_diagnostics")
     if not isinstance(velocity, VectorDGField) or len(velocity.components) != 2:
         raise TypeError("velocity must be a two-component VectorDGField")
     space = velocity.components[0].space
@@ -534,6 +540,7 @@ def boundary_upwind_outflux(
     ``outflux_<name>`` and ``outflow_<name>``. Device fields stay resident;
     only the scalar reductions are copied to the host.
     """
+    require_affine(density.space.mesh, "boundary_upwind_outflux")
     if not isinstance(velocity, VectorDGField) or len(velocity.components) != 2:
         raise TypeError("velocity must be a two-component VectorDGField")
     space = density.space

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 import numpy as np
 from typing import Any
 from collections.abc import Callable
@@ -116,6 +118,7 @@ class CupyDGMesh:
     @classmethod
     def from_host(cls, mesh, *, device_id: int) -> "CupyDGMesh":
         """Convert host-side data to device representation."""
+        require_affine(mesh, "the CuPy mesh mirror")
         cupy = require_cupy()
         negative_elements, negative_faces = np.nonzero(~mesh.orientations)
         return cls(

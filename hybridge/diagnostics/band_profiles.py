@@ -7,6 +7,8 @@ These are coordinate norms, not physical-area or electric-field-energy norms.
 """
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 from dataclasses import dataclass
 
 import numpy as np
@@ -79,6 +81,7 @@ class BandProfileSampler:
 
     def __init__(self, space, grid):
         """Prepare cellwise interpolation on the probe grid with an empty cell-hint cache."""
+        require_affine(space.mesh, "BandProfileSampler")
         self.grid = grid
         self.evaluator = CellwiseEvaluator(space.mesh.node_coords, space.mesh.triangles,
                                           space.order, space.reference.basis_type)

@@ -131,6 +131,9 @@ def element_beta_normal(beta, space, trace_space, *, xp=np, t=None):
         raise ValueError("element-local advection coefficient must have two components")
     face = beta.face_values(space, trace_space, xp=xp, t=t)
     if xp is np:
+        if space.mesh.is_curved:
+            normals = space.mesh.face_normals(trace_space.quads)
+            return np.ascontiguousarray(np.einsum("kfqi,kfqi->kfq", face, normals))
         normals = space.mesh.normals
     else:
         from hybridge.core.device import as_cupy_space

@@ -13,6 +13,8 @@ trace face points, which are used as they are.
 """
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 from contextlib import nullcontext
 
 import numpy as np
@@ -29,6 +31,7 @@ class HDGTraceWorkspace:
 
     def __init__(self, space, *, trace_basis="legacy-lagrange", backend="host"):
         """Bind the fixed space and its existing host/device mirrors."""
+        require_affine(space.mesh, "HDGTraceWorkspace")
         if backend not in {"host", "device"}:
             raise ValueError("workspace backend must be 'host' or 'device'")
         self.space, self.backend = space, backend

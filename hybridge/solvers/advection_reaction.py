@@ -9,6 +9,8 @@ quadrature tuples.
 
 from __future__ import annotations
 
+from hybridge.core.mesh import require_affine
+
 from hybridge.runtime.precision import REAL_DTYPE
 
 import time
@@ -369,6 +371,7 @@ class AdvectionReactionHDGSolver:
             **option_overrides,
     ) -> None:
         """Initialize a reusable advection-reaction solver for one DG space."""
+        require_affine(space.mesh, "AdvectionReactionHDGSolver")
         self.space = space
         self.options = (options or AdvectionReactionHDGOptions()).with_overrides(**option_overrides)
         if options is None:
@@ -1090,6 +1093,7 @@ def solve_advection_reaction_hdg(
         By default returns an :class:`AdvectionReactionResult`.  For legacy-like
         tuple output, request keys such as ``"trace"`` or ``"timings"``.
     """
+    require_affine(space.mesh, "solve_advection_reaction_hdg")
     want = tuple(return_)
     effective_backend = normalize_assembly_backend(assembly_backend)
     trace_basis = normalize_trace_basis(trace_basis)

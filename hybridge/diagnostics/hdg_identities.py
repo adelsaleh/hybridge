@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from hybridge.core.mesh import require_affine
 from hybridge.core.space import DGField, VectorDGField
 
 __all__ = ["transport_enstrophy_terms", "field_l2_squared", "field_l1_quadrature"]
@@ -40,6 +41,7 @@ def _namespace(fields, backend, *, space=None, own_layouts=False):
     use_device = backend == "device" or (
         backend == "auto" and any(field.device_coefficients_materialized() for field in fields))
     space = fields[0].space if space is None else space
+    require_affine(space.mesh, "HDG identity diagnostics")
     if use_device:
         from hybridge.core.device import as_cupy_coefficients, as_cupy_space
         from hybridge.runtime.optional import require_cupy
